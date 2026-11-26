@@ -4,8 +4,8 @@
  * One background process:
  *  - patches console.device BeginIO and CloseDevice (SetFunction);
  *  - hides the console's own cursor (CSI 0 SP p, only between escape sequences) and
- *    draws its own in COMPLEMENT mode with a write mask, so drawing twice restores the
- *    pixels exactly; the mask (cell background pen XOR wanted pen) gives the colour;
+ *    draws its own: the pixels under it are saved to a bitmap, the cursor is filled solid
+ *    in its pen (or COMPLEMENT with no colour set), erase() blits the saved pixels back;
  *  - erases its cursor inside the BeginIO patch before every console write, so the
  *    console always draws on clean pixels and typed text or output is never touched;
  *  - one semaphore covers each console write, close and draw;
@@ -15,7 +15,7 @@
  *    24-bit on AGA. A pen the screen also uses: only at the cursor's columns (horizontal
  *    waits), 12-bit;
  *  - JUMP: the cursor hops up on a parabolic arc and squashes on landing, and does not
- *    blink; drawing above the cell is the same reversible COMPLEMENT fill, erased before
+ *    blink; drawing above the cell is the same saved solid fill, erased before
  *    every console write;
  *  - the loop runs once per vertical blank and counts real frames (GfxBase->VBCounter).
  * entry() must stay the first function in the file.
@@ -43,6 +43,7 @@
 #define PORTNAME "BlinkMofoBlink"
 #define MAXUNITS 32
 enum { BLOCK = 1, LINE, UNDERLINE };
+enum { BARS_SCROLL, BARS_JUMP };
 
 struct ExecBase *SysBase;
 struct DosLibrary *DOSBase;
@@ -56,6 +57,8 @@ struct Cfg {
     WORD style, width, rainbow, speed;
     WORD jump, height, hop;   /* hop: period in ticks */
     WORD lead;                /* lores pixels the rainbow wait sits left of the cursor */
+    WORD bars;                /* RAINBOW bars: BARS_SCROLL ping-pong, BARS_JUMP ride with the hopping cursor */
+    WORD still;               /* TYPING=STILL: no hop while typing or output arrives */
 };
 struct BlinkPort { struct MsgPort mp; struct Cfg cfg; };
 
@@ -66,7 +69,8 @@ struct Rec {
     UBYTE conShown;                  /* the console's own cursor is visible */
     UBYTE drawn, rb;                 /* our cursor is on screen; drawn in the rainbow pen */
     WORD param, hold;
-    WORD x0, y0, x1, y1, winW, winH, mask;
+    WORD x0, y0, x1, y1, winW, winH, pen;   /* pen -1: complement */
+    struct BitMap *save;             /* the pixels under our cursor, put back by erase() */
 };
 
 typedef void (*BeginIOFn)(__reg("a1") struct IORequest *, __reg("a6") struct Device *);
@@ -75,19 +79,20 @@ typedef BPTR (*CloseFn)(__reg("a1") struct IORequest *, __reg("a6") struct Devic
 static const char usage[] =
     "BlinkMofoBlink RATE=<ms> ON=<ms> OFF=<ms> COLOR=<pen>|#RRGGBB|NONE\n"
     "  STYLE=BLOCK|LINE|UNDERLINE WIDTH=<px> RAINBOW NORAINBOW SPEED=<ticks>\n"
-    "  JUMP NOJUMP HEIGHT=<px> HOP=<ms> LEAD=<px> QUIT\n";
+    "  JUMP NOJUMP HEIGHT=<px> HOP=<ms> LEAD=<px> BARS=SCROLL|JUMP TYPING=JUMP|STILL QUIT\n";
 static struct SignalSemaphore sem;
 static struct Rec recs[MAXUNITS];
 static BeginIOFn oldBeginIO;
 static CloseFn oldClose;
 static struct IOStdReq *bgreq;
 static volatile LONG inPatch;
-#define LEAD 12   /* low resolution pixels the copper starts left of the cursor; measured on the rig (FS-UAE AGA 640x256), see README, RAINBOW */
-static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 1, 0, 16, 20, LEAD };
+#define LEAD 11   /* low resolution pixels the copper starts left of the cursor; measured on the rig (FS-UAE AGA 640x256), see README, RAINBOW */
+static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 1, 0, 16, 20, LEAD, BARS_SCROLL, 0 };
 static UBYTE isChild;
 static struct Device *libCon;         /* the device our own OpenDevice gave: CloseDevice needs it back */
 /* rainbow state: one screen, one pen, one cursor at a time */
 static struct Screen *rbScr;
+static WORD rbOff, rbK;   /* bars offset in lines; BARS_SCROLL ping-pong phase 0..127 */
 static WORD rbPen = -1, rbShift, rbCount, rbY0 = -1, rbY1, rbBc3, rbH, rbPad;   /* rbH: wait column, rbPad: extra moves for a wide cursor */
 static UBYTE rbExcl;                /* rbPen is ours alone (ObtainPen); else it is the screen's own pen */
 static WORD jt;                     /* JUMP phase, ticks into the hop */
@@ -117,11 +122,11 @@ LONG entry(void)
         return 0;
     } else {
         /* 0 RATE 1 ON 2 OFF 3 COLOR 4 STYLE 5 WIDTH 6 RAINBOW 7 NORAINBOW 8 SPEED 9 QUIT
-           10 JUMP 11 NOJUMP 12 HEIGHT 13 HOP 14 LEAD */
-        LONG a[15] = { 0 };
+           10 JUMP 11 NOJUMP 12 HEIGHT 13 HOP 14 LEAD 15 BARS 16 TYPING */
+        LONG a[17] = { 0 };
         struct RDArgs *rd = ReadArgs("RATE/K/N,ON/K/N,OFF/K/N,COLOR/K,STYLE/K,WIDTH/K/N,RAINBOW/S,NORAINBOW/S,SPEED/K/N,QUIT/S,"
-                                     "JUMP/S,NOJUMP/S,HEIGHT/K/N,HOP/K/N,LEAD/K/N", a, NULL);
-        struct Cfg c = { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff };   /* 0 / -2 / -1 / 0x7fff: not given */
+                                     "JUMP/S,NOJUMP/S,HEIGHT/K/N,HOP/K/N,LEAD/K/N,BARS/K,TYPING/K", a, NULL);
+        struct Cfg c = { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1 };   /* 0 / -2 / -1 / 0x7fff: not given */
         struct BlinkPort *bp;
         if (!rd) { PrintFault(IoErr(), "BlinkMofoBlink"); PutStr(usage); CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
         if (a[0]) c.on = c.off = ms2t((LONG *)a[0]);
@@ -142,7 +147,17 @@ LONG entry(void)
         if (a[12]) c.height = (WORD)*(LONG *)a[12];
         if (a[13]) c.hop = ms2t((LONG *)a[13]);
         if (a[14]) c.lead = (WORD)*(LONG *)a[14];
-        if (rc) { PutStr("BlinkMofoBlink: bad COLOR or STYLE\n"); PutStr(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
+        if (a[15]) {
+            UBYTE *s = (UBYTE *)a[15];
+            c.bars = (s[0] | 32) == 's' ? BARS_SCROLL : (s[0] | 32) == 'j' ? BARS_JUMP : -1;
+            if (c.bars < 0) rc = RETURN_ERROR;
+        }
+        if (a[16]) {
+            UBYTE *s = (UBYTE *)a[16];
+            c.still = (s[0] | 32) == 's' ? 1 : (s[0] | 32) == 'j' ? 0 : -1;
+            if (c.still < 0) rc = RETURN_ERROR;
+        }
+        if (rc) { PutStr("BlinkMofoBlink: bad COLOR, STYLE, BARS or TYPING\n"); PutStr(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
         Forbid();
         bp = (struct BlinkPort *)FindPort(PORTNAME);
         if (bp && a[9]) Signal(bp->mp.mp_SigTask, SIGBREAKF_CTRL_C);
@@ -159,6 +174,8 @@ LONG entry(void)
             if (c.height >= 0) t->height = c.height;
             if (c.hop) t->hop = c.hop < 4 ? 4 : c.hop;
             if (c.lead != 0x7fff) t->lead = c.lead;
+            if (c.bars >= 0) t->bars = c.bars;
+            if (c.still >= 0) t->still = c.still;
         }
         Permit();
         if (bp) PutStr(a[9] ? "BlinkMofoBlink: stopping\n" : "BlinkMofoBlink: running copy updated\n");
@@ -172,6 +189,8 @@ LONG entry(void)
             struct TagItem tags[] = {
                 { NP_Seglist, 0 }, { NP_FreeSeglist, TRUE }, { NP_Name, (ULONG)PORTNAME },
                 { NP_Priority, 1 }, { NP_Cli, FALSE }, { NP_Input, 0 }, { NP_Output, 0 },
+                /* the default 4000 bytes do not hold RethinkDisplay (MrgCop) under rbCopper plus our frames */
+                { NP_StackSize, 16384 },
                 { NP_CloseInput, FALSE }, { NP_CloseOutput, FALSE }, { TAG_DONE, 0 } };
             tags[0].ti_Data = (ULONG)cli->cli_Module;
             isChild = 1;
@@ -215,24 +234,42 @@ static struct Rec *find(struct Unit *u, int add)
     return fr;
 }
 
-static void fill(struct Rec *r)
+/* Save the pixels under the cursor, then fill it: solid in its pen, or COMPLEMENT (-1). A COMPLEMENT fill with a
+   write mask only gave the wanted pen over background pixels; over text (a hop above the cell) the text pixels
+   came out in a third colour (owner, rig 21, 2026-11-26). Returns 0 with nothing drawn when no save bitmap. */
+static int fill(struct Rec *r)
 {
     struct Window *w = ((struct ConUnit *)r->unit)->cu_Window;
-    struct RastPort rp = *w->RPort;   /* a copy: the console's pens and modes stay as they are */
-    SetDrMd(&rp, COMPLEMENT);
-    rp.Mask = (UBYTE)r->mask;
+    struct RastPort rp = *w->RPort, srp;   /* a copy: the console's pens and modes stay as they are */
+    struct BitMap *sb = w->WScreen->RastPort.BitMap;
+    WORD wd = r->x1 - r->x0 + 1, ht = r->y1 - r->y0 + 1;
+    if (r->save && (GetBitMapAttr(r->save, BMA_WIDTH) < wd || GetBitMapAttr(r->save, BMA_HEIGHT) < ht
+                    || GetBitMapAttr(r->save, BMA_DEPTH) < GetBitMapAttr(sb, BMA_DEPTH))) { FreeBitMap(r->save); r->save = NULL; }
+    if (!r->save && !(r->save = AllocBitMap(wd < 32 ? 32 : wd, ht < 32 ? 32 : ht, GetBitMapAttr(sb, BMA_DEPTH), 0, sb))) return 0;
+    InitRastPort(&srp); srp.BitMap = r->save;
+    ClipBlit(&rp, r->x0, r->y0, &srp, 0, 0, wd, ht, 0xc0);
+    rp.Mask = 0xff;
+    if (r->pen < 0) SetDrMd(&rp, COMPLEMENT);
+    else { SetDrMd(&rp, JAM1); SetAPen(&rp, r->pen); }
     RectFill(&rp, r->x0, r->y0, r->x1, r->y1);
+    return 1;
 }
 
 static void erase(struct Rec *r)
 {
     struct Window *w;
+    struct RastPort rp, srp;
     if (!r->drawn) return;
     r->drawn = 0;
     w = ((struct ConUnit *)r->unit)->cu_Window;
     /* shortcut: a resize redraws the window from the console's own task; then our pixels are gone */
-    if (w->Width == r->winW && w->Height == r->winH) fill(r);
+    if (w->Width != r->winW || w->Height != r->winH) return;
+    rp = *w->RPort; rp.Mask = 0xff;
+    InitRastPort(&srp); srp.BitMap = r->save;
+    ClipBlit(&srp, 0, 0, &rp, r->x0, r->y0, r->x1 - r->x0 + 1, r->y1 - r->y0 + 1, 0xc0);
 }
+
+static void dropSave(struct Rec *r) { if (r->save) { FreeBitMap(r->save); r->save = NULL; } }
 
 static void rbRemove(void)
 {
@@ -274,6 +311,7 @@ static BPTR newClose(__reg("a1") struct IORequest *io, __reg("a6") struct Device
     ObtainSemaphore(&sem);
     if ((r = find(io->io_Unit, 0))) {
         if (r->rb) rbRemove();   /* the screen may close next: our copper list must go first */
+        dropSave(r);
         r->unit = NULL;
     }
     seg = oldClose(io, dev);
@@ -387,11 +425,14 @@ static WORD rbAcquire(struct Screen *scr, WORD bg)
    Our own pen: CWAIT the line, CMOVE the colour; AGA 24 bits (high nibbles with LOCT=0, low with LOCT=1, the
    screen's other BPLCON3 bits kept, restored after the last line).
    The screen's pen: CWAIT the line at the cursor's column, CMOVE the colour, CMOVE the screen's colour back.
-   A copper move takes 8 lores pixels and a wait lands on a 4 lores pixel grid, so the colour is on for 16 hires
-   pixels (plus 16 per rbPad) around an 8 pixel cursor, 12 bits: the 24-bit pair would land after the cursor.
+   A copper move takes 8 lores pixels and a wait lands on a 4 lores pixel grid, so each colour move is on for 16
+   hires pixels, 12 bits: the 24-bit pair would land after the cursor. One move only covers an 8 pixel cursor at
+   a single grid position: LEAD 12 began 1 pixel left of the right spot and LEAD 0 began 1 grid step right of
+   it, so no rainbow showed at any swept LEAD (rig 21, 2026-11-26). rbPad is therefore 1 move more than the
+   cursor's width needs: the colour is on for 32 hires pixels and any grid position within 8 pixels fits.
    AGA then puts the screen colour's low nibbles back (LOCT=1), 3 moves = 48 hires pixels later.
-   shortcut: other pixels in that pen within 2 cells left / 1 right of the cursor are rainbow, and up to 5 cells
-   right show the 12-bit screen colour; a landing squash's 1 pixel widening can fall outside. */
+   shortcut: other pixels in that pen within 2 cells left / 2 right of the cursor are rainbow, and up to 6 cells
+   further right show the 12-bit screen colour. */
 static void rbCopper(WORD y0, WORD y1)
 {
     struct UCopList *ucl = AllocMem(sizeof(*ucl), MEMF_PUBLIC | MEMF_CLEAR), *old = rbList;
@@ -399,6 +440,7 @@ static void rbCopper(WORD y0, WORD y1)
     WORD y, i, n = y1 - y0 + 1, p = rbShift, acc = 0, lace = (vp->Modes & LACE) ? 1 : 0, aga = isAGA();
     UWORD *reg = (UWORD *)(0xdff180 + 2 * rbPen), *bc3 = (UWORD *)0xdff106, sHi = 0, sLo = 0;
     if (!ucl) return;
+    for (i = 0; i < rbOff; i++) for (acc += WHEEL; acc >= n; acc -= n) p++;   /* start rbOff lines into the wheel */
     if (!rbExcl) {
         ULONG t[3];
         GetRGB32(vp->ColorMap, rbPen, 1, t);
@@ -476,26 +518,27 @@ static void draw(struct Rec *r, int active)
     /* cu_XCP/cu_YCP give the stock cursor's cell on the ROM console (rigtest 'block matches stock cursor').
        cu_XCCP/cu_YCCP read 0,0 on UP-Term's console.device with its cursor hidden; not measured on the ROM's */
     WORD x = cu->cu_XROrigin + cu->cu_XCP * cu->cu_XRSize, y = cu->cu_YROrigin + cu->cu_YCP * cu->cu_YRSize;
-    WORD wd = cfg.width, pen = -1, x0, y0, x1, y1, lift = 0, sq = 0, mask, rb = 0;
+    WORD wd = cfg.width, pen = -1, x0, y0, x1, y1, lift = 0, sq = 0, rb = 0;
     x0 = x; y0 = y; x1 = x + cu->cu_XRSize - 1; y1 = y + cu->cu_YRSize - 1;
     if (cfg.style == LINE && wd < cu->cu_XRSize) x1 = x + wd - 1;
     if (cfg.style == UNDERLINE && wd < cu->cu_YRSize) y0 = y1 - wd + 1;
+    if (cfg.jump && active && (!cfg.still || r->hold <= 0)) hopShape(&lift, &sq);   /* TYPING=STILL: typing keeps it on the ground */
     if (cfg.rainbow && active && (pen = rbAcquire(w->WScreen, cu->cu_BgPen)) >= 0) {
-        /* the band is the cursor's whole travel, so it stands still while the cursor hops through it */
+        /* the band is the cursor's whole travel; its bars scroll up and down in it (BARS=SCROLL) or ride with the hop (BARS=JUMP) */
         struct ViewPort *vp = &w->WScreen->ViewPort;
         WORD hs = (vp->Modes & SUPERHIRES) ? 2 : (vp->Modes & HIRES) ? 1 : 0;
         WORD by0 = y0 - (cfg.jump ? cfg.height : 0), by1 = y1, h = (diwLeft(vp) + ((w->LeftEdge + x0) >> hs) - cfg.lead) >> 1;
-        WORD pad = (((x1 - x0 + 1) >> hs) + 3) >> 3;
+        WORD pad = 1 + ((((x1 - x0 + 1) >> hs) + 3) >> 3);   /* 1 spare move: see rbCopper */
+        WORD off = cfg.bars == BARS_JUMP ? lift : rbOff;   /* BARS=JUMP: the bars ride up with the cursor */
         if (by0 < w->BorderTop) by0 = w->BorderTop;
         if (by1 > w->Height - w->BorderBottom - 1) by1 = w->Height - w->BorderBottom - 1;
         by0 += w->TopEdge; by1 += w->TopEdge;
         if (by0 < 0) by0 = 0;
         if (h < 0) h = 0;
         rb = 1;
-        if (by0 <= by1 && (by0 != rbY0 || by1 != rbY1 || h != rbH || pad != rbPad)) { rbH = h; rbPad = pad; rbCopper(by0, by1); }
+        if (by0 <= by1 && (by0 != rbY0 || by1 != rbY1 || h != rbH || pad != rbPad || off != rbOff)) { rbH = h; rbPad = pad; rbOff = off; rbCopper(by0, by1); }
     } else if (cfg.rgb >= 0) pen = nearestPen(w->WScreen, cfg.rgb);
     else if (cfg.color >= 0) pen = cfg.color;
-    if (cfg.jump && active && r->hold <= 0) hopShape(&lift, &sq);   /* typing keeps it on the ground */
     if (sq) {   /* landing: flatter and wider */
         if (y1 - y0 >= 3) y0 += (y1 - y0 + 1) >> 2;
         x0--; x1++;
@@ -506,13 +549,11 @@ static void draw(struct Rec *r, int active)
     if (x1 > w->Width - w->BorderRight - 1) x1 = w->Width - w->BorderRight - 1;
     if (y1 > w->Height - w->BorderBottom - 1) y1 = w->Height - w->BorderBottom - 1;
     if (x0 > x1 || y0 > y1) { erase(r); return; }
-    mask = pen < 0 ? 0xff : (cu->cu_BgPen ^ pen);
-    if (r->drawn && r->x0 == x0 && r->y0 == y0 && r->x1 == x1 && r->y1 == y1 && r->mask == mask && r->rb == rb) return;
+    if (r->drawn && r->x0 == x0 && r->y0 == y0 && r->x1 == x1 && r->y1 == y1 && r->pen == pen && r->rb == rb) return;
     erase(r);
-    r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1; r->mask = mask; r->rb = rb;
+    r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1; r->pen = pen; r->rb = rb;
     r->winW = w->Width; r->winH = w->Height;
-    fill(r);
-    r->drawn = 1;
+    r->drawn = (UBYTE)fill(r);
 }
 
 static void conWrite(struct Rec *r, char *s, LONG n)
@@ -606,7 +647,7 @@ static void run(void)
     struct Device *con;
     struct Rec *r;
     struct Unit *libUnit;
-    WORD t = 0, warned = 0, d;
+    WORD t = 0, warned = 0, d, lead = cfg.lead;
     ULONG vb;
 
     GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 39);
@@ -648,6 +689,10 @@ static void run(void)
         if (d < 1) d = 1; else if (d > 10) d = 10;
         ObtainSemaphore(&sem);
         Forbid(); cfg = bp->cfg; Permit();   /* a second run may have changed it */
+        if (cfg.lead != lead) {   /* a new LEAD only reaches the copper list through draw(): redraw now */
+            lead = cfg.lead;
+            for (r = recs; r < recs + MAXUNITS; r++) if (r->unit) erase(r);
+        }
         t += d;
         if (t >= cfg.on + cfg.off) t = 0;
         phaseOn = t < cfg.on;
@@ -656,7 +701,15 @@ static void run(void)
         if (!cfg.rainbow) rbRemove();
         else if (rbList && (rbCount += d) >= cfg.speed) {   /* scroll the rainbow */
             rbCount = 0;
-            if ((rbShift += 4) >= WHEEL) rbShift -= WHEEL;   /* a full turn in 48 steps */
+            if (cfg.bars == BARS_JUMP) { if ((rbShift += 4) >= WHEEL) rbShift -= WHEEL; }   /* a full turn in 48 steps */
+            else {   /* ping-pong over the band's height, cosine eased, 128 steps up and down */
+                static const UBYTE ease[65] = { 0, 0, 1, 1, 2, 4, 6, 7, 10, 12, 15, 18, 22, 25, 29, 33, 37, 42, 47, 52,
+                    57, 62, 68, 73, 79, 85, 91, 97, 103, 109, 115, 122, 128, 134, 141, 147, 153, 159, 165, 171, 177, 183,
+                    188, 194, 199, 204, 209, 214, 219, 223, 227, 231, 234, 238, 241, 244, 246, 249, 250, 252, 254, 255,
+                    255, 255, 255 };   /* 256 (1 - cos(pi k / 64)) / 2, the top two clipped to fit a byte */
+                rbK = (rbK + 1) & 127;
+                rbOff = (WORD)(((rbK < 64 ? ease[rbK] : ease[128 - rbK]) * (rbY1 - rbY0 + 1)) >> 8);
+            }
             rbCopper(rbY0, rbY1);
         }
         for (r = recs; r < recs + MAXUNITS; r++) {
@@ -683,6 +736,7 @@ static void run(void)
     for (r = recs; r < recs + MAXUNITS; r++)
         if (r->unit) {
             erase(r);
+            dropSave(r);
             if (r->appOn && !r->conShown && !r->pstate) { conWrite(r, "\x9b p", 3); r->conShown = 1; }
         }
     rbRemove();

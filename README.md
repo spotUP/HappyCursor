@@ -8,7 +8,8 @@ Kickstart 3.1+ (V40), plain 68000, no third-party libraries. One small binary: `
     BlinkMofoBlink [RATE=<ms>] [ON=<ms>] [OFF=<ms>] [COLOR=<pen>|#RRGGBB|NONE]
                    [STYLE=BLOCK|LINE|UNDERLINE] [WIDTH=<px>]
                    [RAINBOW] [NORAINBOW] [SPEED=<ticks>]
-                   [JUMP] [NOJUMP] [HEIGHT=<px>] [HOP=<ms>] [LEAD=<px>] [QUIT]
+                   [JUMP] [NOJUMP] [HEIGHT=<px>] [HOP=<ms>] [LEAD=<px>]
+                   [BARS=SCROLL|JUMP] [TYPING=JUMP|STILL] [QUIT]
 
 The first run starts a background process and returns. Running it again with
 arguments changes the running copy (through its public port `BlinkMofoBlink`);
@@ -30,11 +31,13 @@ normal cursor back. It can also be started from Workbench (defaults only).
 | `RAINBOW` | Scroll a copper rainbow through the cursor (native chipset only). | off |
 | `NORAINBOW` | Switch the rainbow off again. | |
 | `SPEED=<ticks>` | Rainbow scroll step, in 1/50 s ticks (1 = fastest). | 1 |
+| `BARS=SCROLL\|JUMP` | RAINBOW copper bars. `SCROLL`: the bars glide up and down through the cursor in a smooth eased ping-pong loop. `JUMP`: the bars ride up and down with the hopping cursor while their colours roll on. | `SCROLL` |
 | `JUMP` | The cursor hops like a happy little cursor: up on an arc, a small squash on landing. A hopping cursor does not blink. | off |
 | `NOJUMP` | Stop the hopping. | |
+| `TYPING=JUMP\|STILL` | `JUMP`: the cursor keeps hopping while you type. `STILL`: it rests on the ground while you type or output arrives. | `JUMP` |
 | `HEIGHT=<px>` | How high it hops. With RAINBOW the rainbow is this much taller than the cell. | 16 |
 | `HOP=<ms>` | Time for one hop, take-off to take-off (at least 80). | 400 |
-| `LEAD=<px>` | RAINBOW fine tuning: how far left of the cursor the copper starts, in low resolution pixels. Change it only if the rainbow sits beside the cursor. | LEADDEFAULT |
+| `LEAD=<px>` | RAINBOW fine tuning: how far left of the cursor the copper starts, in low resolution pixels. Change it only if the rainbow sits beside the cursor. | 11 |
 | `QUIT` | Stop the running copy. | |
 
 Times are rounded down to 20 ms steps. The program runs one step per video
@@ -56,16 +59,18 @@ Examples:
 
 The program patches console.device `BeginIO` and `CloseDevice` with
 `SetFunction`. It hides the console's own cursor (`CSI 0 SP p`, sent only
-between escape sequences) and draws its own cursor with `RectFill` in
-`COMPLEMENT` mode at the console's cursor cell (`cu_XCCP`/`cu_YCCP` in the
-ConUnit). The write mask is "cell background pen XOR wanted pen", so the
-background of the cell becomes the wanted colour and the glyph stays readable.
+between escape sequences) and draws its own cursor at the console's cursor
+cell. First it copies the pixels under the cursor into a small bitmap
+(`ClipBlit`), then fills the cursor solid in its pen (`RectFill`, `JAM1`), or
+inverts it (`COMPLEMENT`) when no COLOR is set. Erasing blits the saved pixels
+back, so every pixel comes back exactly. A solid fill keeps one colour over
+text too; the earlier masked XOR fill turned text pixels a third colour when a
+hopping cursor crossed the line above.
 
-Why self-drawn XOR instead of patching the console's internal cursor routine:
+Why self-drawn instead of patching the console's internal cursor routine:
 that routine is not a public vector and differs between console.device
-versions, so a patch there breaks on some Kickstarts. The XOR approach uses only
-public calls. It is also exactly reversible: drawing the same rectangle with the
-same mask twice restores every pixel. The program erases its cursor inside the
+versions, so a patch there breaks on some Kickstarts. Saving and restoring uses
+only public calls. The program erases its cursor inside the
 `BeginIO` patch, before every console write, under one semaphore. The console
 therefore always draws on clean pixels, and typed text or output is never
 corrupted.
@@ -98,12 +103,14 @@ low nibbles of the stock colour follow 3 instructions later.
 
 JUMP: on every 20 ms step the cursor rectangle is lifted by a parabolic arc
 (3/4 of the hop in the air) and, just after landing, drawn a quarter flatter and
-one pixel wider on each side. A moved cursor is erased (the same COMPLEMENT fill)
+one pixel wider on each side. A moved cursor is erased (its saved pixels put back)
 and drawn again, so drawing above the cell is as reversible as drawing in it, and
-it is still erased before every console write. It works with every STYLE and with RAINBOW (the cursor hops through the
-rainbow band). A hopping cursor does not blink: ON, OFF and RATE apply only
-without JUMP. While you type it stays on the ground; inactive windows do not
-hop.
+it is still erased before every console write. It works with every STYLE and with RAINBOW: with BARS=SCROLL the
+bars glide up and down the band in an eased ping-pong loop (cosine easing, one
+step per SPEED ticks, 128 steps per round trip); with BARS=JUMP they ride up
+with the cursor on every hop. A hopping cursor does not blink: ON, OFF and RATE apply only
+without JUMP. It keeps hopping while you type; TYPING=STILL keeps it on the
+ground while you type. Inactive windows do not hop.
 
 ## Limits
 
