@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""rigtest.py -- BlinkMofoBlink on rig 16: waits for the build and the rig, switches to AGA,
+measures blink / jump / text / rainbow / quit with pixel reads, writes rigtest-result.txt, stops the rig.
+Run: UPTERM_RIG=16 UPTERM_ROOT=... python3 rigtest.py"""
+import os, struct, subprocess, sys, time
+HERE = os.path.dirname(os.path.abspath(__file__))
+RIGDIR = '/Users/spot/Code/UP-Term/vtcon/tools/rig'
+sys.path.insert(0, RIGDIR)
+OUT = os.path.join(HERE, 'rigtest-result.txt')
+SHOTS = os.path.join(HERE, 'rigtest-shots')
+log = open(OUT, 'w')
+def say(*a):
+    s = ' '.join(str(x) for x in a); print(s, flush=True); log.write(s + '\n'); log.flush()
+def rig(*a):
+    return subprocess.run(['python3', os.path.join(RIGDIR, 'rig.py')] + list(a), cwd='/Users/spot/Code/UP-Term/vtcon',
+                          capture_output=True, text=True)
+
+# 1. wait for the build and the rig (this is the background job's own wait)
+src, binp = os.path.join(HERE, 'blinkmofoblink.c'), os.path.join(HERE, 'BlinkMofoBlink')
+t0 = time.time()
+while os.path.getmtime(binp) < os.path.getmtime(src):
+    if time.time() - t0 > 7200: say('[ERROR] build never landed'); sys.exit(1)
+    time.sleep(10)
+say('binary', os.path.getsize(binp), 'bytes', time.ctime(os.path.getmtime(binp)))
+while 'wasabid' not in rig('status').stdout:
+    if time.time() - t0 > 7200: say('[ERROR] rig never up'); sys.exit(1)
+    time.sleep(15)
+import ami
+def ex(cmd, secs=20):
+    b = ami.req(0x02, struct.pack('>H', secs) + cmd.encode('latin-1'))
+    return struct.unpack('>I', b[:4])[0], b[4:].decode('latin-1')
+def open_window(title, w=520, h=110, secs=30):
+    # plain NewShell: under wasabi exec 'Run >NIL: NewShell' opens no window (rig 16, 2026-11-26). It returns before
+    # the CON: window is up; poll the uitree, and fail with the windows we did see
+    ex('NewShell "CON:40/30/%d/%d/%s"' % (w, h, title))
+    t = time.time()
+    while time.time() - t < secs:
+        win = ami.window(title)
+        if win: break
+        time.sleep(1)
+    else:
+        seen = [l for l in ami.req(0x0D).decode('latin-1').splitlines() if l.startswith(('S ', 'W '))]
+        say('[ERROR] window %r not open after %d s; uitree screens/windows: %s' % (title, secs, seen)); sys.exit(2)
+    box = win['box']; ami.click_px(box[0] + box[2] // 2, box[1] + box[3] // 2); time.sleep(1)
+    return box
+if os.environ.get('SKIP_AGA') != '1':
+    r = rig('aga'); say('rig aga rc', r.returncode, r.stdout.strip().splitlines()[-1:] if r.stdout else '')
+    while 'wasabid' not in rig('status').stdout: time.sleep(10)
+    time.sleep(10)
+ami.put(binp, 'RAM:BMB')
+say('scrmode', ex('Version graphics.library')[1].strip())
+box = open_window('BlinkTest')
+say('window', box, 'active', ami.window('BlinkTest')['active'])
+inner = (box[0] + 6, box[1] + 14, box[2] - 30, box[3] - 18)
+
+def grab():
+    return ami.grab(inner)[2]   # grab rows are screen rows here (full grab of the 640x256 screen is 640x256, measured 2026-11-26)
+def bbox(a, b):
+    xs, ys = [], []
+    for y, (ra, rb) in enumerate(zip(a, b)):
+        if ra != rb:
+            for x in range(0, len(ra), 3):
+                if ra[x:x + 3] != rb[x:x + 3]: xs.append(x // 3); ys.append(y)
+    return (min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1) if xs else None
+def frames(n, dt):
+    f = []
+    for _ in range(n): f.append(grab()); time.sleep(dt)
+    return f
+def bmb(args): rc, o = ex('RAM:BMB ' + args); return rc, o.strip()
+results = {}
+def verdict(name, ok, detail):
+    results[name] = ok; say('[%s] %s: %s' % ('PASS' if ok else 'FAIL', name, detail))
+
+say('start', bmb('ON=20 OFF=5000'))
+time.sleep(1.5); ref = grab()                      # our cursor hidden (1 tick on per 5 s)
+for st, chk in (('BLOCK', lambda b: b[2] >= 6 and b[3] >= 6), ('LINE', lambda b: b[2] == 2), ('UNDERLINE', lambda b: b[3] == 2)):
+    bmb('STYLE=%s RATE=500 NOJUMP' % st); time.sleep(1)
+    bs = [bbox(ref, f) for f in frames(12, 0.12)]
+    on = [b for b in bs if b]; off = len(bs) - len(on)
+    verdict('blink ' + st, bool(on) and off > 0 and all(chk(b) for b in on), 'on %d off %d boxes %s' % (len(on), off, sorted(set(on))))
+    bmb('ON=5000 OFF=20 JUMP HEIGHT=4 HOP=600'); time.sleep(1)
+    bs = [bbox(ref, f) for f in frames(20, 0.05)]
+    ys = sorted(set(b[1] for b in bs if b))
+    verdict('jump ' + st, len(ys) >= 3 and ys[-1] - ys[0] >= 3, 'top y values %s, shapes %s' % (ys, sorted(set((b[2], b[3]) for b in bs if b))))
+bmb('STYLE=BLOCK RATE=300 JUMP'); time.sleep(1)
+bs = [bbox(ref, f) for f in frames(24, 0.05)]
+ys = set(b[1] for b in bs if b)
+verdict('jump+blink', bs.count(None) > 0 and len(ys) >= 2, 'off frames %d, top ys %s' % (bs.count(None), sorted(ys)))
+
+# typed text and output while jumping, then compare with the stock console's own drawing
+bmb('ON=5000 OFF=20 JUMP HEIGHT=6 HOP=300'); time.sleep(0.5)
+for i in range(3):
+    req = ami.req(0x08, bytes([4]) + b'echo ABCDEFGHIJ0123456789\n'); time.sleep(1.0)
+bmb('ON=20 OFF=5000 NOJUMP'); time.sleep(1.5); a = grab()
+rc, o = bmb('QUIT'); time.sleep(2); b = grab()
+d = bbox(a, b)
+verdict('text intact', d is not None and d[3] <= 10, 'only diff after QUIT (stock cursor cell): %s' % (d,))
+qs = [bbox(b, f) for f in frames(8, 0.15)]
+rc2, o2 = bmb('QUIT')
+verdict('quit restores stock cursor', d is not None and all(q is None for q in qs) and rc2 == 5, 'stock cursor steady %s, second QUIT rc %d %r' % (all(q is None for q in qs), rc2, o2))
+
+# rainbow: the copper output is only on the emulator's real picture, not in the guest's pens: capture the FS-UAE window
+def capture(name):
+    import pathlib, re
+    os.makedirs(SHOTS, exist_ok=True)
+    cfg = pathlib.Path('/Users/spot/Code/UP-Term/vtcon/build/rig16')
+    pid = subprocess.run(['pgrep', '-f', 'fs-uae.*build/rig16/'], capture_output=True, text=True).stdout.split()[0]
+    sw = os.path.join(SHOTS, 'w.swift')
+    open(sw, 'w').write(__import__('emuwin').SWIFT_WINDOWS)
+    wins = [l.split() for l in subprocess.run(['swift', sw], capture_output=True, text=True).stdout.splitlines()]
+    big = [x for x in wins if len(x) == 4 and x[1] == pid and int(x[2]) > 600]
+    p = os.path.join(SHOTS, name + '.png')
+    subprocess.run(['screencapture', '-x', '-o', '-l' + big[0][0], p], check=True)
+    from PIL import Image
+    return Image.open(p).convert('RGB')
+def saturated(im):
+    rows = {}
+    W, H = im.size; px = im.load()
+    for y in range(H):
+        for x in range(W):
+            r, g, b = px[x, y]
+            if max(r, g, b) - min(r, g, b) > 140 and max(r, g, b) > 200: rows.setdefault(y, set()).add((r, g, b))
+    return rows
+def fine(c): return any((v >> 4) != (v & 15) for v in c)   # 12-bit colours repeat the nibble (0xAA); 24-bit do not
+box = open_window('BlinkTest2')
+base = saturated(capture('base'))
+say('rainbow start', bmb('RAINBOW ON=5000 OFF=20 STYLE=BLOCK SPEED=1'))
+time.sleep(1.5); r1 = saturated(capture('rb1')); time.sleep(0.5); r2 = saturated(capture('rb2'))
+c1 = set().union(*[v for y, v in r1.items() if y not in base]) if r1 else set()
+c2 = set().union(*[v for y, v in r2.items() if y not in base]) if r2 else set()
+rowcols = [sorted(v)[0] for y, v in sorted(r1.items()) if y not in base]
+verdict('rainbow distinct per line', len(c1) >= 6, '%d colours, rows sample %s' % (len(c1), rowcols[:16]))
+verdict('rainbow 24-bit', any(fine(c) for c in c1), 'fine-nibble colours %s' % sorted(c for c in c1 if fine(c))[:6])
+verdict('rainbow scrolls', c1 != c2 and bool(c2), 'colours t0 %d, t1 %d, same %s' % (len(c1), len(c2), c1 == c2))
+bmb('JUMP HEIGHT=4 HOP=600'); time.sleep(1)
+tops = set()
+for i in range(6):
+    r = saturated(capture('rj%d' % i)); ys = [y for y in r if y not in base]
+    if ys: tops.add(min(ys))
+verdict('rainbow follows jump', len(tops) >= 2, 'rainbow top rows %s' % sorted(tops))
+bmb('QUIT'); time.sleep(2)
+rq = saturated(capture('rq')); left = [y for y in rq if y not in base]
+verdict('quit removes copper list', not left, 'saturated rows left %d' % len(left))
+
+subprocess.run(['rm', '-rf', SHOTS])
+say('ALL PASS' if all(results.values()) else 'SOME FAIL', sum(results.values()), '/', len(results))
+# leave the rig up for the owner's eye check: a fresh shell with the tool running
+box = open_window('AmigaShell', 560, 160)
+ami.req(0x08, bytes([4]) + b'RAM:BMB JUMP RAINBOW\n'); time.sleep(2)
+say('eye check: AmigaShell window open, RAM:BMB JUMP RAINBOW typed, rig 16 left running')

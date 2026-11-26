@@ -1,0 +1,600 @@
+/* BlinkMofoBlink ("Blink Mofo Blink") -- a blinking cursor for the stock console.device
+ * (AmigaShell CON: windows), KS 3.1+ (V40), 68000, no startup code, no C library.
+ *
+ * One background process:
+ *  - patches console.device BeginIO and CloseDevice (SetFunction);
+ *  - hides the console's own cursor (CSI 0 SP p, only between escape sequences) and
+ *    draws its own in COMPLEMENT mode with a write mask, so drawing twice restores the
+ *    pixels exactly; the mask (cell background pen XOR wanted pen) gives the colour;
+ *  - erases its cursor inside the BeginIO patch before every console write, so the
+ *    console always draws on clean pixels and typed text or output is never touched;
+ *  - one semaphore covers each console write, close and draw;
+ *  - RAINBOW: the cursor gets one exclusive pen, a user copper list re-colours that pen
+ *    on every scanline of the cursor cell and scrolls (native chipset screens only);
+ *    24-bit colours on AGA (BPLCON3 LOCT split), 12-bit on OCS/ECS;
+ *  - JUMP: the cursor hops up on a parabolic arc and squashes on landing; drawing above
+ *    the cell is the same reversible COMPLEMENT fill, erased before every console write.
+ * entry() must stay the first function in the file.
+ */
+#include <exec/exec.h>
+#include <exec/execbase.h>
+#include <dos/dos.h>
+#include <dos/dosextens.h>
+#include <dos/dostags.h>
+#include <devices/console.h>
+#include <devices/conunit.h>
+#include <intuition/intuitionbase.h>
+#include <intuition/screens.h>
+#include <graphics/gfxbase.h>
+#include <graphics/gfxmacros.h>
+#include <graphics/copper.h>
+#include <graphics/view.h>
+#include <graphics/rastport.h>
+#include <workbench/startup.h>
+#include <proto/exec.h>
+#include <proto/dos.h>
+#include <proto/graphics.h>
+#include <proto/intuition.h>
+
+#define PORTNAME "BlinkMofoBlink"
+#define MAXUNITS 32
+#define STEP 2                      /* main loop period, 1/50 s ticks */
+enum { BLOCK = 1, LINE, UNDERLINE };
+
+struct ExecBase *SysBase;
+struct DosLibrary *DOSBase;
+struct GfxBase *GfxBase;
+struct IntuitionBase *IntuitionBase;
+
+struct Cfg {
+    WORD on, off;        /* ticks */
+    WORD color;          /* -1 complement, >= 0 pen */
+    LONG rgb;            /* -1 none, else 0xRRGGBB: nearest pen per screen */
+    WORD style, width, rainbow, speed;
+    WORD jump, height, hop;   /* hop: period in ticks */
+};
+struct BlinkPort { struct MsgPort mp; struct Cfg cfg; };
+
+struct Rec {
+    struct Unit *unit;
+    UBYTE pstate, inter, hasParam;   /* escape parser: 0 idle, 1 after ESC, 2 in CSI */
+    UBYTE appOn;                     /* the program wants a cursor */
+    UBYTE conShown;                  /* the console's own cursor is visible */
+    UBYTE drawn, rb;                 /* our cursor is on screen; drawn in the rainbow pen */
+    WORD param, hold;
+    WORD x0, y0, x1, y1, winW, winH, mask;
+};
+
+typedef void (*BeginIOFn)(__reg("a1") struct IORequest *, __reg("a6") struct Device *);
+typedef BPTR (*CloseFn)(__reg("a1") struct IORequest *, __reg("a6") struct Device *);
+
+static const char usage[] =
+    "BlinkMofoBlink RATE=<ms> ON=<ms> OFF=<ms> COLOR=<pen>|#RRGGBB|NONE\n"
+    "  STYLE=BLOCK|LINE|UNDERLINE WIDTH=<px> RAINBOW NORAINBOW SPEED=<ticks>\n"
+    "  JUMP NOJUMP HEIGHT=<px> HOP=<ms> QUIT\n";
+static struct SignalSemaphore sem;
+static struct Rec recs[MAXUNITS];
+static BeginIOFn oldBeginIO;
+static CloseFn oldClose;
+static struct IOStdReq *bgreq;
+static volatile LONG inPatch;
+static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 2, 0, 4, 30 };
+static UBYTE isChild;
+/* rainbow state: one screen, one pen, one cursor at a time */
+static struct Screen *rbScr;
+static WORD rbPen = -1, rbShift, rbCount, rbY0 = -1, rbY1, rbBc3;
+static WORD jt;                     /* JUMP phase, ticks into the hop */
+static struct UCopList *rbList;
+
+static void run(void);
+static void scan(struct Rec *r, UBYTE *p, LONG len);
+static LONG parseColor(UBYTE *s, struct Cfg *c);
+/* 68000: no 32-bit divide without a library, so count 20 ms steps */
+/* entry() must be the first function: no startup code, so the hunk start is where DOS jumps (ms2t sat here, every run returned 1) */
+static WORD ms2t(LONG *ms);
+
+LONG entry(void)
+{
+    struct Process *me;
+    LONG rc = RETURN_OK;
+    SysBase = *(struct ExecBase **)4;
+    me = (struct Process *)FindTask(NULL);
+    if (!(DOSBase = (struct DosLibrary *)OpenLibrary("dos.library", 39))) return RETURN_FAIL;
+    if (!me->pr_CLI) {
+        struct WBStartup *wb = NULL;
+        if (!isChild) { WaitPort(&me->pr_MsgPort); wb = (struct WBStartup *)GetMsg(&me->pr_MsgPort); }
+        if (!FindPort(PORTNAME)) run();
+        CloseLibrary((struct Library *)DOSBase);
+        if (wb) { Forbid(); ReplyMsg((struct Message *)wb); }
+        return 0;
+    } else {
+        /* 0 RATE 1 ON 2 OFF 3 COLOR 4 STYLE 5 WIDTH 6 RAINBOW 7 NORAINBOW 8 SPEED 9 QUIT
+           10 JUMP 11 NOJUMP 12 HEIGHT 13 HOP */
+        LONG a[14] = { 0 };
+        struct RDArgs *rd = ReadArgs("RATE/K/N,ON/K/N,OFF/K/N,COLOR/K,STYLE/K,WIDTH/K/N,RAINBOW/S,NORAINBOW/S,SPEED/K/N,QUIT/S,"
+                                     "JUMP/S,NOJUMP/S,HEIGHT/K/N,HOP/K/N", a, NULL);
+        struct Cfg c = { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0 };   /* 0 / -2 / -1: not given */
+        struct BlinkPort *bp;
+        if (!rd) { PrintFault(IoErr(), "BlinkMofoBlink"); PutStr(usage); CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
+        if (a[0]) c.on = c.off = ms2t((LONG *)a[0]);
+        if (a[1]) c.on = ms2t((LONG *)a[1]);
+        if (a[2]) c.off = ms2t((LONG *)a[2]);
+        if (a[3] && !parseColor((UBYTE *)a[3], &c)) rc = RETURN_ERROR;
+        if (a[4]) {
+            UBYTE *s = (UBYTE *)a[4];
+            c.style = (s[0] | 32) == 'b' ? BLOCK : (s[0] | 32) == 'l' ? LINE : (s[0] | 32) == 'u' ? UNDERLINE : -1;
+            if (c.style < 0) rc = RETURN_ERROR;
+        }
+        if (a[5]) c.width = (WORD)*(LONG *)a[5];
+        if (a[6]) c.rainbow = 1;
+        if (a[7]) c.rainbow = 0;
+        if (a[8]) c.speed = (WORD)*(LONG *)a[8];
+        if (a[10]) c.jump = 1;
+        if (a[11]) c.jump = 0;
+        if (a[12]) c.height = (WORD)*(LONG *)a[12];
+        if (a[13]) c.hop = ms2t((LONG *)a[13]);
+        if (rc) { PutStr("BlinkMofoBlink: bad COLOR or STYLE\n"); PutStr(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
+        Forbid();
+        bp = (struct BlinkPort *)FindPort(PORTNAME);
+        if (bp && a[9]) Signal(bp->mp.mp_SigTask, SIGBREAKF_CTRL_C);
+        else {
+            struct Cfg *t = bp ? &bp->cfg : &cfg;   /* update the running one, or the one we start */
+            if (c.on) t->on = c.on;
+            if (c.off) t->off = c.off;
+            if (c.color != -2) { t->color = c.color; t->rgb = c.rgb; }
+            if (c.style) t->style = c.style;
+            if (c.width > 0) t->width = c.width;
+            if (c.rainbow >= 0) t->rainbow = c.rainbow;
+            if (c.speed > 0) t->speed = c.speed;
+            if (c.jump >= 0) t->jump = c.jump;
+            if (c.height >= 0) t->height = c.height;
+            if (c.hop) t->hop = c.hop < 4 ? 4 : c.hop;
+        }
+        Permit();
+        if (bp) PutStr(a[9] ? "BlinkMofoBlink: stopping\n" : "BlinkMofoBlink: running copy updated\n");
+        else if (a[9]) { PutStr("BlinkMofoBlink: not running\n"); rc = RETURN_WARN; }
+        else {
+            struct CommandLineInterface *cli = BADDR(me->pr_CLI);
+            struct TagItem tags[] = {
+                { NP_Seglist, 0 }, { NP_FreeSeglist, TRUE }, { NP_Name, (ULONG)PORTNAME },
+                { NP_Priority, 1 }, { NP_Cli, FALSE }, { NP_Input, 0 }, { NP_Output, 0 },
+                { NP_CloseInput, FALSE }, { NP_CloseOutput, FALSE }, { TAG_DONE, 0 } };
+            tags[0].ti_Data = (ULONG)cli->cli_Module;
+            isChild = 1;
+            /* the child owns the seglist from here; the shell must not unload it */
+            if (CreateNewProc(tags)) cli->cli_Module = 0;
+            else { isChild = 0; PutStr("BlinkMofoBlink: cannot start\n"); rc = RETURN_FAIL; }
+        }
+        FreeArgs(rd);
+    }
+    CloseLibrary((struct Library *)DOSBase);
+    return rc;
+}
+
+/* COLOR=<pen> | #RRGGBB | $RRGGBB | 0xRRGGBB | NONE */
+static LONG parseColor(UBYTE *s, struct Cfg *c)
+{
+    LONG v = 0, n = 0;
+    if ((s[0] | 32) == 'n') { c->color = -1; c->rgb = -1; return 1; }
+    if (s[0] == '#' || s[0] == '$') s++;
+    else if (s[0] == '0' && (s[1] | 32) == 'x') s += 2;
+    else { if (StrToLong(s, &v) <= 0 || v < 0 || v > 255) return 0; c->color = (WORD)v; c->rgb = -1; return 1; }
+    for (; *s; s++, n++) {
+        UBYTE d = *s | 32;
+        if (d >= '0' && d <= '9') d -= '0'; else if (d >= 'a' && d <= 'f') d -= 'a' - 10; else return 0;
+        v = (v << 4) | d;
+    }
+    if (n != 6) return 0;
+    c->color = 0; c->rgb = v;
+    return 1;
+}
+
+static struct Rec *find(struct Unit *u, int add)
+{
+    struct Rec *r, *fr = NULL;
+    for (r = recs; r < recs + MAXUNITS; r++) {
+        if (r->unit == u) return r;
+        if (!r->unit && !fr) fr = r;
+    }
+    if (!add || !fr) return NULL;
+    fr->unit = u; fr->pstate = 0; fr->appOn = 1; fr->conShown = 1; fr->drawn = 0; fr->hold = 0;
+    return fr;
+}
+
+static void fill(struct Rec *r)
+{
+    struct Window *w = ((struct ConUnit *)r->unit)->cu_Window;
+    struct RastPort rp = *w->RPort;   /* a copy: the console's pens and modes stay as they are */
+    SetDrMd(&rp, COMPLEMENT);
+    rp.Mask = (UBYTE)r->mask;
+    RectFill(&rp, r->x0, r->y0, r->x1, r->y1);
+}
+
+static void erase(struct Rec *r)
+{
+    struct Window *w;
+    if (!r->drawn) return;
+    r->drawn = 0;
+    w = ((struct ConUnit *)r->unit)->cu_Window;
+    /* shortcut: a resize redraws the window from the console's own task; then our pixels are gone */
+    if (w->Width == r->winW && w->Height == r->winH) fill(r);
+}
+
+static void rbRemove(void)
+{
+    struct UCopList *old = rbList;
+    if (!rbScr) return;
+    if (old) {
+        Forbid(); rbScr->ViewPort.UCopIns = NULL; Permit();
+        RethinkDisplay();
+        FreeCopList(old->FirstCopList);
+        FreeMem(old, sizeof(*old));
+    }
+    if (rbPen >= 0) ReleasePen(rbScr->ViewPort.ColorMap, rbPen);
+    rbScr = NULL; rbList = NULL; rbPen = -1; rbY0 = -1;
+}
+
+static void newBeginIO(__reg("a1") struct IORequest *io, __reg("a6") struct Device *dev)
+{
+    struct IOStdReq *s = (struct IOStdReq *)io;
+    inPatch++;
+    if (io->io_Command == CMD_WRITE && io->io_Unit && io->io_Unit != (struct Unit *)-1
+        && ((struct ConUnit *)io->io_Unit)->cu_Window) {
+        ObtainSemaphore(&sem);
+        if (s != bgreq) {
+            struct Rec *r = find(io->io_Unit, 1);
+            if (r) { erase(r); scan(r, (UBYTE *)s->io_Data, (LONG)s->io_Length); r->hold = cfg.on; }
+        }
+        oldBeginIO(io, dev);
+        ReleaseSemaphore(&sem);
+    } else
+        oldBeginIO(io, dev);
+    inPatch--;
+}
+
+static BPTR newClose(__reg("a1") struct IORequest *io, __reg("a6") struct Device *dev)
+{
+    BPTR seg;
+    struct Rec *r;
+    inPatch++;
+    ObtainSemaphore(&sem);
+    if ((r = find(io->io_Unit, 0))) {
+        if (r->rb) rbRemove();   /* the screen may close next: our copper list must go first */
+        r->unit = NULL;
+    }
+    seg = oldClose(io, dev);
+    ReleaseSemaphore(&sem);
+    inPatch--;
+    return seg;
+}
+
+/* the escape parser, only as far as cursor visibility needs it */
+static void scan(struct Rec *r, UBYTE *p, LONG len)
+{
+    for (; len < 0 ? *p != 0 : len > 0; p++, len--) {
+        UBYTE c = *p;
+        if (c == 0x1b) { r->pstate = 1; continue; }
+        if (c == 0x9b) goto csi;
+        if (r->pstate == 1) {
+            if (c == '[') goto csi;
+            if (c == 'c') r->appOn = r->conShown = 1;   /* RIS: cursor back on */
+            r->pstate = 0;
+        } else if (r->pstate == 2) {
+            if (c >= '0' && c <= '9') { r->param = r->param * 10 + (c - '0'); r->hasParam = 1; }
+            else if (c >= 0x20 && c <= 0x2f) r->inter = c;
+            else if (c >= 0x40 && c <= 0x7e) {
+                if (c == 'p' && r->inter == ' ') r->appOn = r->conShown = (!r->hasParam || r->param != 0);
+                r->pstate = 0;
+            } else if (c != ';' && c != '?' && c != '>') r->pstate = 0;
+        }
+        continue;
+csi:
+        r->pstate = 2; r->inter = 0; r->param = 0; r->hasParam = 0;
+    }
+}
+
+static WORD nearestPen(struct Screen *scr, LONG rgb)
+{
+    ULONG t[3];
+    WORD i, best = 1, n = 1 << (scr->RastPort.BitMap->Depth > 8 ? 8 : scr->RastPort.BitMap->Depth);
+    LONG bd = 0x7fffffff;
+    for (i = 0; i < n; i++) {
+        LONG d = 0, k;
+        GetRGB32(scr->ViewPort.ColorMap, i, 1, t);
+        for (k = 0; k < 3; k++) {
+            LONG e = (LONG)(t[k] >> 24) - ((rgb >> (16 - 8 * k)) & 255);
+            d += e < 0 ? -e : e;
+        }
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+
+/* the colour wheel: 192 positions (6 ramps of 32), 0xRRGGBB, 8 bits per gun */
+#define WHEEL 192
+static ULONG hue(WORD p)
+{
+    UWORD f, v, u, r, g, b;
+    while (p >= WHEEL) p -= WHEEL;
+    f = p & 31; v = f * 8 + (f >> 2); u = 255 - v;   /* 0..255 exactly */
+    switch (p >> 5) {
+    case 0: r = 255; g = v; b = 0; break;
+    case 1: r = u; g = 255; b = 0; break;
+    case 2: r = 0; g = 255; b = v; break;
+    case 3: r = 0; g = u; b = 255; break;
+    case 4: r = v; g = 0; b = 255; break;
+    default: r = 255; g = 0; b = u; break;
+    }
+    return ((ULONG)r << 16) | ((ULONG)g << 8) | b;
+}
+
+static WORD isAGA(void) { return (GfxBase->ChipRevBits0 & GFXF_AA_ALICE) != 0; }
+
+/* the screen's own BPLCON3 (bank and LOCT bits cleared): from its display instructions,
+   else the first BPLCON3 move in the running hardware list, else the system default */
+static WORD bplcon3(struct ViewPort *vp)
+{
+    struct CopList *cl;
+    struct cprlist *h = GfxBase->ActiView ? GfxBase->ActiView->LOFCprList : NULL;
+    WORD i;
+    for (cl = vp->DspIns; cl; cl = cl->Next)
+        for (i = 0; i < cl->Count; i++)
+            if (!(cl->CopIns[i].OpCode & 3) && (cl->CopIns[i].DESTADDR & 0x1fe) == 0x106)
+                return cl->CopIns[i].DESTDATA & ~0xe200;
+    if (h) for (i = 0; i < h->MaxCount; i++)
+        if ((h->start[2 * i] & 0x1ff) == 0x106) return h->start[2 * i + 1] & ~0xe200;
+    return 0x0c00;
+}
+
+/* a rainbow pen on this native screen, or -1 (RTG, no free pen) */
+static WORD rbAcquire(struct Screen *scr)
+{
+    WORD p;
+    if (rbScr == scr) return rbPen;
+    rbRemove();
+    if (!(GetBitMapAttr(scr->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD)) return -1;   /* RTG */
+    for (p = 31; p >= 1; p--)   /* pens 1-31: plain COLORxx registers, no AGA bank switch */
+        if (ObtainPen(scr->ViewPort.ColorMap, p, 0, 0, 0, PEN_EXCLUSIVE) == p) break;
+    if (p < 1 || p >= (1 << scr->RastPort.BitMap->Depth)) { if (p >= 1) ReleasePen(scr->ViewPort.ColorMap, p); return -1; }
+    rbScr = scr; rbPen = p;
+    rbBc3 = isAGA() ? bplcon3(&scr->ViewPort) : 0;
+    return p;
+}
+
+/* rebuild the copper list: CWAIT each cursor line, CMOVE the pen's colour.
+   OCS/ECS: 12 bits. AGA: high nibbles with LOCT=0, then low nibbles with LOCT=1,
+   the screen's other BPLCON3 bits kept, restored after the last line.
+   Each line is 6 wheel positions on; the scroll moves 6 (OCS/ECS) or 2 (AGA, smoother). */
+static void rbCopper(WORD y0, WORD y1)
+{
+    struct UCopList *ucl = AllocMem(sizeof(*ucl), MEMF_PUBLIC | MEMF_CLEAR), *old = rbList;
+    struct ViewPort *vp = &rbScr->ViewPort;
+    WORD y, lace = (vp->Modes & LACE) ? 1 : 0, aga = isAGA();
+    UWORD *reg = (UWORD *)(0xdff180 + 2 * rbPen), *bc3 = (UWORD *)0xdff106;
+    if (!ucl) return;
+    UCopperListInit(ucl, (aga ? 5 : 2) * (y1 - y0 + 1) + 6);
+    for (y = y0; y <= y1; y++) {
+        ULONG c = hue((y - y0) * 6 + rbShift);
+        UWORD hi = (UWORD)(((c >> 12) & 0xf00) | ((c >> 8) & 0xf0) | ((c >> 4) & 0xf));
+        CWAIT(ucl, y >> lace, 0);
+        if (aga) {
+            UWORD lo = (UWORD)(((c >> 8) & 0xf00) | ((c >> 4) & 0xf0) | (c & 0xf));
+            CMOVE(ucl, *bc3, rbBc3);
+            CMOVE(ucl, *reg, hi);
+            CMOVE(ucl, *bc3, rbBc3 | 0x200);
+            CMOVE(ucl, *reg, lo);
+        } else
+            CMOVE(ucl, *reg, hi);
+    }
+    if (aga) CMOVE(ucl, *bc3, rbBc3);
+    CEND(ucl);
+    Forbid(); vp->UCopIns = ucl; Permit();
+    RethinkDisplay();
+    if (old) { FreeCopList(old->FirstCopList); FreeMem(old, sizeof(*old)); }
+    rbList = ucl; rbY0 = y0; rbY1 = y1;
+}
+
+/* JUMP: the lift (pixels up) and squash (pixels taken off the top) at hop phase jt.
+   The first 3/4 of a hop is in the air, 4h*s*(1-s) with s in 16 steps; the next 1/8 squashes. */
+static void hopShape(WORD *lift, WORD *squash)
+{
+    WORD air = cfg.hop - (cfg.hop >> 2), u = jt, k = 0, n;
+    *lift = *squash = 0;
+    if (u < air) {
+        for (n = u << 4; n >= air; n -= air) k++;   /* k = 16 u / air, no divide on a 68000 */
+        *lift = (cfg.height * k * (16 - k)) >> 6;
+    } else if (u < air + (cfg.hop >> 3) + 1) *squash = 1;
+}
+
+/* draw the cursor where it belongs now; a drawn cursor whose shape changed is erased first */
+static void draw(struct Rec *r, int active)
+{
+    struct ConUnit *cu = (struct ConUnit *)r->unit;
+    struct Window *w = cu->cu_Window;
+    WORD x = cu->cu_XROrigin + cu->cu_XCCP * cu->cu_XRSize, y = cu->cu_YROrigin + cu->cu_YCCP * cu->cu_YRSize;
+    WORD wd = cfg.width, pen = -1, x0, y0, x1, y1, lift = 0, sq = 0, mask, rb = 0;
+    x0 = x; y0 = y; x1 = x + cu->cu_XRSize - 1; y1 = y + cu->cu_YRSize - 1;
+    if (cfg.style == LINE && wd < cu->cu_XRSize) x1 = x + wd - 1;
+    if (cfg.style == UNDERLINE && wd < cu->cu_YRSize) y0 = y1 - wd + 1;
+    if (cfg.jump && active && r->hold <= 0) hopShape(&lift, &sq);   /* typing keeps it on the ground */
+    if (sq) {   /* landing: flatter and wider */
+        if (y1 - y0 >= 3) y0 += (y1 - y0 + 1) >> 2;
+        x0--; x1++;
+    }
+    y0 -= lift; y1 -= lift;
+    if (x0 < w->BorderLeft) x0 = w->BorderLeft;
+    if (y0 < w->BorderTop) y0 = w->BorderTop;
+    if (x1 > w->Width - w->BorderRight - 1) x1 = w->Width - w->BorderRight - 1;
+    if (y1 > w->Height - w->BorderBottom - 1) y1 = w->Height - w->BorderBottom - 1;
+    if (x0 > x1 || y0 > y1) { erase(r); return; }
+    if (cfg.rainbow && active && (pen = rbAcquire(w->WScreen)) >= 0) {
+        WORD sy0 = w->TopEdge + y0, sy1 = w->TopEdge + y1;
+        rb = 1;
+        if (sy0 != rbY0 || sy1 != rbY1) rbCopper(sy0, sy1);   /* the waits follow the drawn position */
+    } else if (cfg.rgb >= 0) pen = nearestPen(w->WScreen, cfg.rgb);
+    else if (cfg.color >= 0) pen = cfg.color;
+    mask = pen < 0 ? 0xff : (cu->cu_BgPen ^ pen);
+    if (r->drawn && r->x0 == x0 && r->y0 == y0 && r->x1 == x1 && r->y1 == y1 && r->mask == mask && r->rb == rb) return;
+    erase(r);
+    r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1; r->mask = mask; r->rb = rb;
+    r->winW = w->Width; r->winH = w->Height;
+    fill(r);
+    r->drawn = 1;
+}
+
+static void conWrite(struct Rec *r, char *s, LONG n)
+{
+    bgreq->io_Unit = r->unit; bgreq->io_Command = CMD_WRITE;
+    bgreq->io_Data = s; bgreq->io_Length = n;
+    DoIO((struct IORequest *)bgreq);
+}
+
+/* the address in a JMP vector of the library jump table */
+static APTR vec(struct Device *d, LONG off) { return *(APTR *)((UBYTE *)d + off + 2); }
+
+/* consoles that were open before the patch went in: without this a shell got no cursor of ours until its
+   next write (rigtest 1/14, 2026-11-26). Every process names its console handler; ACTION_DISK_INFO answers
+   with the handler's console IORequest in id_InUse; ACTION_UNDISK_INFO lets the window close again.
+   shortcut: a process whose pr_ConsoleTask port is dead would hang the DoPkt, and an AUTO console that never
+   opened may open; upgrade to a unit list walk if either is seen */
+static void learn(struct Device *con)
+{
+    struct MsgPort *ports[MAXUNITS];
+    struct List *lists[2];
+    struct InfoData *id = AllocMem(sizeof(*id), MEMF_PUBLIC | MEMF_CLEAR);   /* AllocMem: aligned for the BPTR */
+    struct Node *n;
+    WORD cnt = 0, i, k;
+    if (!id) return;
+    lists[0] = &SysBase->TaskReady; lists[1] = &SysBase->TaskWait;
+    Forbid();
+    for (k = 0; k < 2; k++)
+        for (n = lists[k]->lh_Head; n->ln_Succ; n = n->ln_Succ) {
+            struct MsgPort *p = n->ln_Type == NT_PROCESS ? ((struct Process *)n)->pr_ConsoleTask : NULL;
+            for (i = 0; i < cnt && ports[i] != p; i++) ;
+            if (p && i == cnt && cnt < MAXUNITS) ports[cnt++] = p;
+        }
+    Permit();
+    for (i = 0; i < cnt; i++) {
+        struct IOStdReq *io;
+        id->id_InUse = 0;
+        if (!DoPkt(ports[i], ACTION_DISK_INFO, MKBADDR(id), 0, 0, 0, 0)) continue;
+        io = (struct IOStdReq *)id->id_InUse;
+        /* another handler type answers with its own data here: only a real console.device request counts */
+        if (io && !((ULONG)io & 1) && TypeOfMem(io) && io->io_Device == con && io->io_Unit
+            && io->io_Unit != (struct Unit *)-1 && ((struct ConUnit *)io->io_Unit)->cu_Window) {
+            ObtainSemaphore(&sem);
+            find(io->io_Unit, 1);
+            ReleaseSemaphore(&sem);
+        }
+        DoPkt(ports[i], ACTION_UNDISK_INFO, 0, 0, 0, 0, 0);
+    }
+    FreeMem(id, sizeof(*id));
+}
+
+static void run(void)
+{
+    struct MsgPort *rp;
+    struct BlinkPort *bp;
+    struct Device *con;
+    struct Rec *r;
+    struct Unit *libUnit;
+    WORD t = 0, warned = 0;
+
+    GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 39);
+    IntuitionBase = (struct IntuitionBase *)OpenLibrary("intuition.library", 39);
+    rp = CreateMsgPort();
+    bgreq = rp ? (struct IOStdReq *)CreateIORequest(rp, sizeof(struct IOStdReq)) : NULL;
+    bp = AllocMem(sizeof(*bp), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!GfxBase || !IntuitionBase || !bgreq || !bp
+        || OpenDevice("console.device", (ULONG)-1, (struct IORequest *)bgreq, 0)) goto out;
+    con = bgreq->io_Device;
+    libUnit = bgreq->io_Unit;
+
+    InitSemaphore(&sem);
+    bp->mp.mp_Node.ln_Name = PORTNAME;
+    bp->mp.mp_Node.ln_Type = NT_MSGPORT;
+    bp->mp.mp_Flags = PA_IGNORE;
+    bp->mp.mp_SigTask = FindTask(NULL);
+    bp->mp.mp_MsgList.lh_Head = (struct Node *)&bp->mp.mp_MsgList.lh_Tail;
+    bp->mp.mp_MsgList.lh_TailPred = (struct Node *)&bp->mp.mp_MsgList.lh_Head;
+    bp->cfg = cfg;
+
+    Forbid();
+    oldBeginIO = (BeginIOFn)SetFunction((struct Library *)con, DEV_BEGINIO, (APTR)newBeginIO);
+    oldClose = (CloseFn)SetFunction((struct Library *)con, LIB_CLOSE, (APTR)newClose);
+    AddPort(&bp->mp);
+    Permit();
+    learn(con);
+
+    while (!(SetSignal(0, 0) & SIGBREAKF_CTRL_C)) {
+        struct Window *act;
+        WORD phaseOn;
+        Delay(STEP);
+        ObtainSemaphore(&sem);
+        Forbid(); cfg = bp->cfg; Permit();   /* a second run may have changed it */
+        t += STEP;
+        if (t >= cfg.on + cfg.off) t = 0;
+        phaseOn = t < cfg.on;
+        if ((jt += STEP) >= cfg.hop) jt = 0;
+        act = IntuitionBase->ActiveWindow;
+        if (!cfg.rainbow) rbRemove();
+        else if (rbList && (rbCount += STEP) >= cfg.speed) {   /* scroll the rainbow */
+            rbCount = 0;
+            if ((rbShift += isAGA() ? 2 : 6) >= WHEEL) rbShift -= WHEEL;
+            rbCopper(rbY0, rbY1);
+        }
+        for (r = recs; r < recs + MAXUNITS; r++) {
+            WORD active, want;
+            if (!r->unit) continue;
+            if (r->appOn && r->conShown && !r->pstate) { conWrite(r, "\x9b" "0 p", 4); r->conShown = 0; }
+            active = ((struct ConUnit *)r->unit)->cu_Window == act;
+            want = r->appOn && !r->conShown && (!active || r->hold > 0 || phaseOn);
+            if (r->hold > 0) r->hold -= STEP;
+            if (r->drawn && (r->rb != (active && cfg.rainbow))) erase(r);   /* moved in or out of rainbow */
+            if (want && (!r->drawn || cfg.jump)) {   /* a jumping cursor is redrawn when its shape moves */
+                draw(r, active);
+                if (cfg.rainbow && active && !r->rb && !warned) {
+                    warned = 1;   /* RTG or no free pen: plain blink; tell the shell once */
+                    conWrite(r, "BlinkMofoBlink: RAINBOW needs a native chipset screen, plain blink\n", 68);
+                }
+            } else if (!want && r->drawn) erase(r);
+        }
+        ReleaseSemaphore(&sem);
+    }
+
+    /* quit: erase ours, give every console its own cursor back, drop the copper list, unpatch */
+    ObtainSemaphore(&sem);
+    for (r = recs; r < recs + MAXUNITS; r++)
+        if (r->unit) {
+            erase(r);
+            if (r->appOn && !r->conShown && !r->pstate) { conWrite(r, "\x9b p", 3); r->conShown = 1; }
+        }
+    rbRemove();
+    ReleaseSemaphore(&sem);
+    for (;;) {
+        Forbid();
+        if (vec(con, DEV_BEGINIO) == (APTR)newBeginIO && vec(con, LIB_CLOSE) == (APTR)newClose) {
+            SetFunction((struct Library *)con, DEV_BEGINIO, (APTR)oldBeginIO);
+            SetFunction((struct Library *)con, LIB_CLOSE, (APTR)oldClose);
+            break;
+        }
+        Permit();
+        Delay(250);  /* someone patched on top of us: removing ours would cut theirs; retry in 5 s */
+    }
+    RemPort(&bp->mp);
+    Permit();
+    /* shortcut: a task preempted on the very first or last instruction of a patch is not
+       counted; the 1 s pause covers that in practice */
+    while (inPatch) Delay(5);
+    Delay(50);
+    bgreq->io_Unit = libUnit;
+    CloseDevice((struct IORequest *)bgreq);
+out:
+    if (bp) FreeMem(bp, sizeof(*bp));
+    if (bgreq) DeleteIORequest((struct IORequest *)bgreq);
+    if (rp) DeleteMsgPort(rp);
+    if (IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
+    if (GfxBase) CloseLibrary((struct Library *)GfxBase);
+}
+
+static WORD ms2t(LONG *ms) { WORD t = 0; LONG m = *ms; for (; m >= 20; m -= 20) t++; return t < 1 ? 1 : t; }
