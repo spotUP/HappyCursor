@@ -84,6 +84,7 @@ static struct Device *libCon;         /* the device our own OpenDevice gave: Clo
 /* rainbow state: one screen, one pen, one cursor at a time */
 static struct Screen *rbScr;
 static WORD rbPen = -1, rbShift, rbCount, rbY0 = -1, rbY1, rbBc3;
+static UBYTE rbExcl;                /* rbPen is ours alone (ObtainPen); else it is the screen's own pen */
 static WORD jt;                     /* JUMP phase, ticks into the hop */
 static struct UCopList *rbList;
 
@@ -231,8 +232,8 @@ static void rbRemove(void)
         FreeCopList(old->FirstCopList);
         FreeMem(old, sizeof(*old));
     }
-    if (rbPen >= 0) ReleasePen(rbScr->ViewPort.ColorMap, rbPen);
-    rbScr = NULL; rbList = NULL; rbPen = -1; rbY0 = -1;
+    if (rbExcl) ReleasePen(rbScr->ViewPort.ColorMap, rbPen);
+    rbScr = NULL; rbList = NULL; rbPen = -1; rbY0 = -1; rbExcl = 0;
 }
 
 static void newBeginIO(__reg("a1") struct IORequest *io, __reg("a6") struct Device *dev)
@@ -347,19 +348,28 @@ static WORD bplcon3(struct ViewPort *vp)
     return 0x0c00;
 }
 
-/* a rainbow pen on this native screen, or -1 (RTG, no free pen) */
-static WORD rbAcquire(struct Screen *scr)
+/* a rainbow pen on this native screen, or -1 (RTG, deeper than 5 planes with no free pen).
+   A free pen is taken for us alone. With none free (a stock 4-colour Workbench has none) the cursor keeps the
+   pen a full complement of the cell background gives, and the copper list puts that pen's colour back below
+   the cursor. shortcut: anything else in that pen on the cursor's scanlines is rainbow too; confine it with
+   horizontal waits if that is ever seen as a fault */
+static WORD rbAcquire(struct Screen *scr, WORD bg)
 {
-    WORD p;
-    if (rbScr == scr) return rbPen;
-    rbRemove();
-    if (!(GetBitMapAttr(scr->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD)) return -1;   /* RTG */
-    for (p = 31; p >= 1; p--)   /* pens 1-31: plain COLORxx registers, no AGA bank switch */
-        if (ObtainPen(scr->ViewPort.ColorMap, p, 0, 0, 0, PEN_EXCLUSIVE) == p) break;
-    if (p < 1 || p >= (1 << scr->RastPort.BitMap->Depth)) { if (p >= 1) ReleasePen(scr->ViewPort.ColorMap, p); return -1; }
-    rbScr = scr; rbPen = p;
-    rbBc3 = isAGA() ? bplcon3(&scr->ViewPort) : 0;
-    return p;
+    WORD p, n = 1 << scr->RastPort.BitMap->Depth;
+    if (rbScr == scr && rbExcl) return rbPen;
+    if (rbScr != scr) {
+        rbRemove();
+        if (!(GetBitMapAttr(scr->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD)) return -1;   /* RTG */
+        /* pens 1-31: plain COLORxx registers, no AGA bank switch. From 31 down the first pen taken was
+           beyond a 16-colour screen and no rainbow ever showed (rig 16, 2026-11-26) */
+        for (p = (n > 32 ? 32 : n) - 1; p >= 1; p--)
+            if (ObtainPen(scr->ViewPort.ColorMap, p, 0, 0, 0, PEN_EXCLUSIVE) == p) break;
+        if (p < 1 && n > 32) return -1;
+        rbScr = scr; rbExcl = p >= 1; rbPen = p;
+        rbBc3 = isAGA() ? bplcon3(&scr->ViewPort) : 0;
+    }
+    if (!rbExcl && rbPen != ((n - 1) ^ bg)) { rbPen = (n - 1) ^ bg; rbY0 = -1; }   /* new pen: new list */
+    return rbPen;
 }
 
 /* rebuild the copper list: CWAIT each cursor line, CMOVE the pen's colour.
@@ -373,7 +383,7 @@ static void rbCopper(WORD y0, WORD y1)
     WORD y, lace = (vp->Modes & LACE) ? 1 : 0, aga = isAGA();
     UWORD *reg = (UWORD *)(0xdff180 + 2 * rbPen), *bc3 = (UWORD *)0xdff106;
     if (!ucl) return;
-    UCopperListInit(ucl, (aga ? 5 : 2) * (y1 - y0 + 1) + 6);
+    UCopperListInit(ucl, (aga ? 5 : 2) * (y1 - y0 + 1) + 12);
     for (y = y0; y <= y1; y++) {
         ULONG c = hue((y - y0) * 6 + rbShift);
         UWORD hi = (UWORD)(((c >> 12) & 0xf00) | ((c >> 8) & 0xf0) | ((c >> 4) & 0xf));
@@ -386,6 +396,17 @@ static void rbCopper(WORD y0, WORD y1)
             CMOVE(ucl, *reg, lo);
         } else
             CMOVE(ucl, *reg, hi);
+    }
+    if (!rbExcl) {   /* the screen's own pen: its colour back on the line below the cursor */
+        ULONG t[3];
+        GetRGB32(vp->ColorMap, rbPen, 1, t);
+        CWAIT(ucl, (y1 + 1) >> lace, 0);
+        if (aga) CMOVE(ucl, *bc3, rbBc3);
+        CMOVE(ucl, *reg, (UWORD)(((t[0] >> 20) & 0xf00) | ((t[1] >> 24) & 0xf0) | (t[2] >> 28)));
+        if (aga) {
+            CMOVE(ucl, *bc3, rbBc3 | 0x200);
+            CMOVE(ucl, *reg, (UWORD)(((t[0] >> 16) & 0xf00) | ((t[1] >> 20) & 0xf0) | ((t[2] >> 24) & 0xf)));
+        }
     }
     if (aga) CMOVE(ucl, *bc3, rbBc3);
     CEND(ucl);
@@ -412,7 +433,9 @@ static void draw(struct Rec *r, int active)
 {
     struct ConUnit *cu = (struct ConUnit *)r->unit;
     struct Window *w = cu->cu_Window;
-    WORD x = cu->cu_XROrigin + cu->cu_XCCP * cu->cu_XRSize, y = cu->cu_YROrigin + cu->cu_YCCP * cu->cu_YRSize;
+    /* cu_XCP/cu_YCP give the stock cursor's cell on the ROM console (rigtest 'block matches stock cursor').
+       cu_XCCP/cu_YCCP read 0,0 on UP-Term's console.device with its cursor hidden; not measured on the ROM's */
+    WORD x = cu->cu_XROrigin + cu->cu_XCP * cu->cu_XRSize, y = cu->cu_YROrigin + cu->cu_YCP * cu->cu_YRSize;
     WORD wd = cfg.width, pen = -1, x0, y0, x1, y1, lift = 0, sq = 0, mask, rb = 0;
     x0 = x; y0 = y; x1 = x + cu->cu_XRSize - 1; y1 = y + cu->cu_YRSize - 1;
     if (cfg.style == LINE && wd < cu->cu_XRSize) x1 = x + wd - 1;
@@ -428,7 +451,7 @@ static void draw(struct Rec *r, int active)
     if (x1 > w->Width - w->BorderRight - 1) x1 = w->Width - w->BorderRight - 1;
     if (y1 > w->Height - w->BorderBottom - 1) y1 = w->Height - w->BorderBottom - 1;
     if (x0 > x1 || y0 > y1) { erase(r); return; }
-    if (cfg.rainbow && active && (pen = rbAcquire(w->WScreen)) >= 0) {
+    if (cfg.rainbow && active && (pen = rbAcquire(w->WScreen, cu->cu_BgPen)) >= 0) {
         WORD sy0 = w->TopEdge + y0, sy1 = w->TopEdge + y1;
         rb = 1;
         if (sy0 != rbY0 || sy1 != rbY1) rbCopper(sy0, sy1);   /* the waits follow the drawn position */
@@ -567,7 +590,7 @@ static void run(void)
                 draw(r, active);
                 if (cfg.rainbow && active && !r->rb && !warned) {
                     warned = 1;   /* RTG or no free pen: plain blink; tell the shell once */
-                    conWrite(r, "BlinkMofoBlink: RAINBOW needs a native chipset screen, plain blink\n", 68);
+                    conWrite(r, "BlinkMofoBlink: RAINBOW needs a native chipset screen, plain blink\n", -1);
                 }
             } else if (!want && r->drawn) erase(r);
         }
