@@ -535,14 +535,19 @@ static struct Device *learn(struct Device *con, WORD record)
 /* The ROM's console.device lives in Kickstart: its name string is in no MemHeader (a MAPROM copy keeps that out of
    the list too). UP-Term's console.device is in RAM, and on it this tool draws at cell 0,0 in the wrong colour
    (rig 16, 2026-11-26), so the tool patches only the ROM one.
-   shortcut: a newer console.device loaded into RAM with LoadModule is refused as well; allow it by version if asked */
+   shortcut: a newer console.device loaded into RAM with LoadModule is refused as well; allow it by version if asked
+   shortcut: UP-Term's CON: handler over the ROM device (UPConsole CON ON, DEVICE OFF) is not seen; test the
+   handler of the window's console task if that mix must be refused too */
 static LONG romConsole(void)
 {
     struct MsgPort *mp = CreateMsgPort();
     struct IOStdReq *io = mp ? (struct IOStdReq *)CreateIORequest(mp, sizeof(struct IOStdReq)) : NULL;
     LONG rom = 1;   /* cannot tell: let run() try, as before */
     if (io && !OpenDevice("console.device", (ULONG)-1, (struct IORequest *)io, 0)) {
-        rom = !TypeOfMem(learn(io->io_Device, 0)->dd_Library.lib_Node.ln_Name);
+        /* the listed device first: UP-Term's CON: handler answers DISK_INFO with a ROM unit on its window (cursor
+           off, the handler draws), so learn() alone called a UP-Term console the ROM's (rig 17, 2026-11-26) */
+        rom = !TypeOfMem(io->io_Device->dd_Library.lib_Node.ln_Name)
+              && !TypeOfMem(learn(io->io_Device, 0)->dd_Library.lib_Node.ln_Name);
         CloseDevice((struct IORequest *)io);
     }
     if (io) DeleteIORequest((struct IORequest *)io);
@@ -579,7 +584,7 @@ static void run(void)
     bp->cfg = cfg;
 
     con = learn(con, 1);
-    if (TypeOfMem(con->dd_Library.lib_Node.ln_Name)) { CloseDevice((struct IORequest *)bgreq); goto out; }   /* see romConsole */
+    if (TypeOfMem(libCon->dd_Library.lib_Node.ln_Name) || TypeOfMem(con->dd_Library.lib_Node.ln_Name)) { CloseDevice((struct IORequest *)bgreq); goto out; }   /* see romConsole */
     bgreq->io_Device = con;   /* our writes go to the device the windows use */
     Forbid();
     oldBeginIO = (BeginIOFn)SetFunction((struct Library *)con, DEV_BEGINIO, (APTR)newBeginIO);

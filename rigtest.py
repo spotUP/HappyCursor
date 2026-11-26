@@ -34,15 +34,19 @@ def ex(cmd, secs=20):
 def open_window(title, w=520, h=110, secs=30):
     # plain NewShell: under wasabi exec 'Run >NIL: NewShell' opens no window (rig 16, 2026-11-26). It returns before
     # the CON: window is up; poll the uitree, and fail with the windows we did see
-    ex('NewShell "CON:40/30/%d/%d/%s"' % (w, h, title))
-    t = time.time()
-    while time.time() - t < secs:
-        win = ami.window(title)
+    # the first NewShell after a boot can open no window on UP-Term's CON: (rc 0, no output; rig 17, 2026-11-26,
+    # twice): ask up to three times and say which try opened it
+    for attempt in (1, 2, 3):
+        ns = ex('NewShell "CON:40/30/%d/%d/%s"' % (w, h, title))
+        t = time.time(); win = None
+        while not win and time.time() - t < secs:
+            win = ami.window(title)
+            if not win: time.sleep(1)
         if win: break
-        time.sleep(1)
+        say('[WARN] window %r not open %d s after NewShell try %d (answered %r)' % (title, secs, attempt, ns))
     else:
         seen = [l for l in ami.req(0x0D).decode('latin-1').splitlines() if l.startswith(('S ', 'W '))]
-        say('[ERROR] window %r not open after %d s; uitree screens/windows: %s' % (title, secs, seen)); sys.exit(2)
+        say('[ERROR] window %r not open after 3 tries; uitree screens/windows: %s' % (title, seen)); sys.exit(2)
     box = win['box']; ami.click_px(box[0] + box[2] // 2, box[1] + box[3] // 2); time.sleep(1)
     return box
 if os.environ.get('SKIP_AGA') != '1':
