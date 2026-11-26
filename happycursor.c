@@ -4,10 +4,12 @@
  * One background process:
  *  - patches console.device BeginIO and CloseDevice (SetFunction);
  *  - hides the console's own cursor (CSI 0 SP p, only between escape sequences) and
- *    draws its own: the pixels under it are saved to a bitmap, the cursor is filled solid
- *    in its pen (or COMPLEMENT with no colour set), erase() blits the saved pixels back;
+ *    draws its own: the pixels under it are saved to a bitmap, the cell is drawn in one solid
+ *    pen with the text under it in the background pen (inverse video), erase() blits the
+ *    saved pixels back;
  *  - erases its cursor inside the BeginIO patch before every console write, so the
- *    console always draws on clean pixels and typed text or output is never touched;
+ *    console always draws on clean pixels and typed text or output is never touched, and
+ *    draws it again right after the write, so key repeat never shows a frame without it;
  *  - one semaphore covers each console write, close and draw;
  *  - RAINBOW: the cursor gets one pen, a user copper list re-colours that pen on every
  *    scanline of the cursor's travel (cell plus hop height), one full spectrum top to
@@ -41,6 +43,7 @@
 #include <proto/intuition.h>
 
 #define PORTNAME "HappyCursor"
+const char verstr[] = "$VER: HappyCursor 1.0 (26.11.2026)";
 #define MAXUNITS 32
 enum { BLOCK = 1, LINE, UNDERLINE };
 enum { BARS_SCROLL, BARS_JUMP };
@@ -52,8 +55,8 @@ struct IntuitionBase *IntuitionBase;
 
 struct Cfg {
     WORD on, off;        /* ticks */
-    WORD color;          /* -1 complement, >= 0 pen */
-    LONG rgb;            /* -1 none, else 0xRRGGBB: nearest pen per screen */
+    WORD color;          /* PEN: -1 none, >= 0 palette index (planar screens take it first) */
+    LONG rgb;            /* COLOR: -1 none, else 0xRRGGBB through ObtainBestPen (RTG screens take it first) */
     WORD style, width, rainbow, speed;
     WORD jump, height, hop;   /* hop: period in ticks */
     WORD lead;                /* lores pixels the rainbow wait sits left of the cursor */
@@ -70,15 +73,17 @@ struct Rec {
     UBYTE drawn, rb;                 /* our cursor is on screen; drawn in the rainbow pen */
     UBYTE typed;                     /* a write came since the last frame (TYPING=STILL) */
     WORD param, hold;
-    WORD x0, y0, x1, y1, winW, winH, pen;   /* pen -1: complement */
-    struct BitMap *save;             /* the pixels under our cursor, put back by erase() */
+    WORD x0, y0, x1, y1, winW, winH, pen;
+    WORD sw, sh, sd;                 /* size of save, tmp and pix */
+    struct BitMap *save, *tmp;       /* the pixels under our cursor, put back by erase(); tmp: one row for ReadPixelArray8 */
+    UBYTE *pix;                      /* the cell as pens */
 };
 
 typedef void (*BeginIOFn)(__reg("a1") struct IORequest *, __reg("a6") struct Device *);
 typedef BPTR (*CloseFn)(__reg("a1") struct IORequest *, __reg("a6") struct Device *);
 
 static const char usage[] =
-    "HappyCursor RATE=<ms> ON=<ms> OFF=<ms> COLOR=<pen>|#RRGGBB|NONE\n"
+    "HappyCursor RATE=<ms> ON=<ms> OFF=<ms> PEN=<n> COLOR=#RRGGBB|<n>|NONE\n"
     "  STYLE=BLOCK|LINE|UNDERLINE WIDTH=<px> RAINBOW NORAINBOW SPEED=<ticks>\n"
     "  JUMP NOJUMP HEIGHT=<px> HOP=<ms> LEAD=<px> BARS=SCROLL|JUMP TYPING=JUMP|STILL QUIT\n";
 static struct SignalSemaphore sem;
@@ -98,10 +103,16 @@ static WORD rbPen = -1, rbShift, rbCount, rbY0 = -1, rbY1, rbBc3, rbH, rbPad;   
 static UBYTE rbExcl;                /* rbPen is ours alone (ObtainPen); else it is the screen's own pen */
 static WORD jt;                     /* JUMP phase, ticks into the hop */
 static struct UCopList *rbList;
+static UBYTE noCop, rbStale;        /* in the BeginIO patch: no copper rebuild (small caller stacks); one is owed */
+static struct Screen *obScr;        /* COLOR: the pen ObtainBestPen gave on this screen */
+static WORD obPen = -1;
+static LONG obRgb;
 
 static void run(void);
 static LONG romConsole(void);
 static void scan(struct Rec *r, UBYTE *p, LONG len);
+static void draw(struct Rec *r, int active);
+static void obRelease(void);
 static LONG parseColor(UBYTE *s, struct Cfg *c);
 /* 68000: no 32-bit divide without a library, so count 20 ms steps */
 /* entry() must be the first function: no startup code, so the hunk start is where DOS jumps (ms2t sat here, every run returned 1) */
@@ -123,10 +134,10 @@ LONG entry(void)
         return 0;
     } else {
         /* 0 RATE 1 ON 2 OFF 3 COLOR 4 STYLE 5 WIDTH 6 RAINBOW 7 NORAINBOW 8 SPEED 9 QUIT
-           10 JUMP 11 NOJUMP 12 HEIGHT 13 HOP 14 LEAD 15 BARS 16 TYPING */
-        LONG a[17] = { 0 };
+           10 JUMP 11 NOJUMP 12 HEIGHT 13 HOP 14 LEAD 15 BARS 16 TYPING 17 PEN */
+        LONG a[18] = { 0 };
         struct RDArgs *rd = ReadArgs("RATE/K/N,ON/K/N,OFF/K/N,COLOR/K,STYLE/K,WIDTH/K/N,RAINBOW/S,NORAINBOW/S,SPEED/K/N,QUIT/S,"
-                                     "JUMP/S,NOJUMP/S,HEIGHT/K/N,HOP/K/N,LEAD/K/N,BARS/K,TYPING/K", a, NULL);
+                                     "JUMP/S,NOJUMP/S,HEIGHT/K/N,HOP/K/N,LEAD/K/N,BARS/K,TYPING/K,PEN/K/N", a, NULL);
         struct Cfg c = { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1 };   /* 0 / -2 / -1 / 0x7fff: not given */
         struct HappyPort *bp;
         if (!rd) { PrintFault(IoErr(), "HappyCursor"); PutStr(usage); CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
@@ -134,6 +145,9 @@ LONG entry(void)
         if (a[1]) c.on = ms2t((LONG *)a[1]);
         if (a[2]) c.off = ms2t((LONG *)a[2]);
         if (a[3] && !parseColor((UBYTE *)a[3], &c)) rc = RETURN_ERROR;
+        if (a[17]) { LONG v = *(LONG *)a[17]; if (v < 0 || v > 255) rc = RETURN_ERROR; else c.color = (WORD)v; }
+        /* a cursor colour is what RAINBOW overrides: asking for one turns RAINBOW off, unless RAINBOW is asked for too */
+        if ((a[3] || a[17]) && c.rainbow < 0) c.rainbow = 0;
         if (a[4]) {
             UBYTE *s = (UBYTE *)a[4];
             c.style = (s[0] | 32) == 'b' ? BLOCK : (s[0] | 32) == 'l' ? LINE : (s[0] | 32) == 'u' ? UNDERLINE : -1;
@@ -158,7 +172,7 @@ LONG entry(void)
             c.still = (s[0] | 32) == 's' ? 1 : (s[0] | 32) == 'j' ? 0 : -1;
             if (c.still < 0) rc = RETURN_ERROR;
         }
-        if (rc) { PutStr("HappyCursor: bad COLOR, STYLE, BARS or TYPING\n"); PutStr(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
+        if (rc) { PutStr("HappyCursor: bad PEN, COLOR, STYLE, BARS or TYPING\n"); PutStr(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
         Forbid();
         bp = (struct HappyPort *)FindPort(PORTNAME);
         if (bp && a[9]) Signal(bp->mp.mp_SigTask, SIGBREAKF_CTRL_C);
@@ -166,7 +180,10 @@ LONG entry(void)
             struct Cfg *t = bp ? &bp->cfg : &cfg;   /* update the running one, or the one we start */
             if (c.on) t->on = c.on;
             if (c.off) t->off = c.off;
-            if (c.color != -2) { t->color = c.color; t->rgb = c.rgb; }
+            if (c.color != -2 || c.rgb != -2) {   /* the colour words given now replace the whole colour setting */
+                t->color = c.color == -2 ? -1 : c.color;
+                t->rgb = c.rgb == -2 ? -1 : c.rgb;
+            }
             if (c.style) t->style = c.style;
             if (c.width > 0) t->width = c.width;
             if (c.rainbow >= 0) t->rainbow = c.rainbow;
@@ -205,21 +222,21 @@ LONG entry(void)
     return rc;
 }
 
-/* COLOR=<pen> | #RRGGBB | $RRGGBB | 0xRRGGBB | NONE */
+/* COLOR=#RRGGBB | $RRGGBB | 0xRRGGBB | <pen> (same as PEN) | NONE (back to the default) */
 static LONG parseColor(UBYTE *s, struct Cfg *c)
 {
     LONG v = 0, n = 0;
-    if ((s[0] | 32) == 'n') { c->color = -1; c->rgb = -1; return 1; }
+    if ((s[0] | 32) == 'n') { c->color = c->rgb = -1; return 1; }
     if (s[0] == '#' || s[0] == '$') s++;
     else if (s[0] == '0' && (s[1] | 32) == 'x') s += 2;
-    else { if (StrToLong(s, &v) <= 0 || v < 0 || v > 255) return 0; c->color = (WORD)v; c->rgb = -1; return 1; }
+    else { if (StrToLong(s, &v) <= 0 || v < 0 || v > 255) return 0; c->color = (WORD)v; return 1; }
     for (; *s; s++, n++) {
         UBYTE d = *s | 32;
         if (d >= '0' && d <= '9') d -= '0'; else if (d >= 'a' && d <= 'f') d -= 'a' - 10; else return 0;
         v = (v << 4) | d;
     }
     if (n != 6) return 0;
-    c->color = 0; c->rgb = v;
+    c->rgb = v;
     return 1;
 }
 
@@ -235,24 +252,51 @@ static struct Rec *find(struct Unit *u, int add)
     return fr;
 }
 
-/* Save the pixels under the cursor, then fill it: solid in its pen, or COMPLEMENT (-1). A COMPLEMENT fill with a
-   write mask only gave the wanted pen over background pixels; over text (a hop above the cell) the text pixels
-   came out in a third colour (owner, rig 21, 2026-11-26). Returns 0 with nothing drawn when no save bitmap. */
+static void dropSave(struct Rec *r)
+{
+    if (r->save) FreeBitMap(r->save);
+    if (r->tmp) FreeBitMap(r->tmp);
+    if (r->pix) FreeVec(r->pix);
+    r->save = r->tmp = NULL; r->pix = NULL;
+}
+
+/* Save the pixels under the cursor, then draw the cell: every background pixel in the cursor's pen, every other
+   (text) pixel in the background pen. Invariant: the cell shows exactly two pens, the cursor's and the
+   background's. The old COMPLEMENT fill flipped every plane, so on a 3, 4 or 8 plane screen text came out
+   pen ^ (n - 1), a third colour unlike the cursor or the text (owner, 2026-11-26: "distorted colors when drawing
+   over text"); a plain solid fill hid the text. Pens are read and written with Read/WritePixelArray8, which
+   work on planar and 8-bit RTG bitmaps alike. Returns 0 with nothing drawn when the bitmaps cannot be had. */
 static int fill(struct Rec *r)
 {
-    struct Window *w = ((struct ConUnit *)r->unit)->cu_Window;
-    struct RastPort rp = *w->RPort, srp;   /* a copy: the console's pens and modes stay as they are */
+    struct ConUnit *cu = (struct ConUnit *)r->unit;
+    struct Window *w = cu->cu_Window;
+    struct RastPort rp = *w->RPort, srp, trp;   /* a copy: the console's pens and modes stay as they are */
     struct BitMap *sb = w->WScreen->RastPort.BitMap;
-    WORD wd = r->x1 - r->x0 + 1, ht = r->y1 - r->y0 + 1;
-    if (r->save && (GetBitMapAttr(r->save, BMA_WIDTH) < wd || GetBitMapAttr(r->save, BMA_HEIGHT) < ht
-                    || GetBitMapAttr(r->save, BMA_DEPTH) < GetBitMapAttr(sb, BMA_DEPTH))) { FreeBitMap(r->save); r->save = NULL; }
-    if (!r->save && !(r->save = AllocBitMap(wd < 32 ? 32 : wd, ht < 32 ? 32 : ht, GetBitMapAttr(sb, BMA_DEPTH), 0, sb))) return 0;
+    WORD wd = r->x1 - r->x0 + 1, ht = r->y1 - r->y0 + 1, dep = (WORD)GetBitMapAttr(sb, BMA_DEPTH);
+    if (r->save && (r->sw < wd || r->sh < ht || r->sd != dep)) dropSave(r);
+    if (!r->save) {
+        WORD sw = wd < 32 ? 32 : (wd + 15) & ~15, sh = ht < 32 ? 32 : ht;
+        r->save = AllocBitMap(sw, sh, dep, 0, sb);
+        r->tmp = AllocBitMap(sw, 1, dep > 8 ? 8 : dep, 0, NULL);   /* plain planes: the temp row of the pixel array calls */
+        r->pix = AllocVec((ULONG)sw * sh, MEMF_ANY);
+        if (!r->save || !r->tmp || !r->pix) { dropSave(r); return 0; }
+        r->sw = sw; r->sh = sh; r->sd = dep;
+    }
     InitRastPort(&srp); srp.BitMap = r->save;
     ClipBlit(&rp, r->x0, r->y0, &srp, 0, 0, wd, ht, 0xc0);
-    rp.Mask = 0xff;
-    if (r->pen < 0) SetDrMd(&rp, COMPLEMENT);
-    else { SetDrMd(&rp, JAM1); SetAPen(&rp, r->pen); }
-    RectFill(&rp, r->x0, r->y0, r->x1, r->y1);
+    rp.Mask = 0xff; SetDrMd(&rp, JAM1);
+    if (dep <= 8) {
+        WORD bg = cu->cu_BgPen, txt = r->pen == bg ? cu->cu_FgPen : bg;
+        LONG i, n = (LONG)((wd + 15) & ~15) * ht;   /* rows are padded to 16 pixels */
+        UBYTE *p = r->pix;
+        InitRastPort(&trp); trp.BitMap = r->tmp;
+        ReadPixelArray8(&srp, 0, 0, wd - 1, ht - 1, p, &trp);
+        for (i = 0; i < n; i++, p++) *p = *p == bg ? (UBYTE)r->pen : (UBYTE)txt;
+        WritePixelArray8(&rp, r->x0, r->y0, r->x1, r->y1, r->pix, &trp);
+    } else {   /* shortcut: a true-colour RTG screen has no pens to read back; the cursor is solid and hides the text */
+        SetAPen(&rp, r->pen);
+        RectFill(&rp, r->x0, r->y0, r->x1, r->y1);
+    }
     return 1;
 }
 
@@ -270,7 +314,6 @@ static void erase(struct Rec *r)
     ClipBlit(&srp, 0, 0, &rp, r->x0, r->y0, r->x1 - r->x0 + 1, r->y1 - r->y0 + 1, 0xc0);
 }
 
-static void dropSave(struct Rec *r) { if (r->save) { FreeBitMap(r->save); r->save = NULL; } }
 
 static void rbRemove(void)
 {
@@ -289,15 +332,30 @@ static void rbRemove(void)
 static void newBeginIO(__reg("a1") struct IORequest *io, __reg("a6") struct Device *dev)
 {
     struct IOStdReq *s = (struct IOStdReq *)io;
+    struct Rec *r;
     inPatch++;
     if (io->io_Command == CMD_WRITE && io->io_Unit && io->io_Unit != (struct Unit *)-1
         && ((struct ConUnit *)io->io_Unit)->cu_Window) {
         ObtainSemaphore(&sem);
         if (s != bgreq) {
-            struct Rec *r = find(io->io_Unit, 1);
-            if (r) { erase(r); scan(r, (UBYTE *)s->io_Data, (LONG)s->io_Length); r->hold = cfg.on; r->typed = 1; if (cfg.still) jt = 0; }   /* STILL: next hop starts from the ground */
+            if ((r = find(io->io_Unit, 1))) { erase(r); scan(r, (UBYTE *)s->io_Data, (LONG)s->io_Length); r->hold = cfg.on; r->typed = 1; if (cfg.still) jt = 0; }   /* STILL: next hop starts from the ground */
         }
         oldBeginIO(io, dev);
+        if (s != bgreq && (r = find(io->io_Unit, 0)) && r->appOn) {
+            struct Window *w = ((struct ConUnit *)r->unit)->cu_Window;
+            WORD active = w == IntuitionBase->ActiveWindow;
+            /* the write turned the console's own cursor on: hide it now, not a frame later (quick write, no reply) */
+            if (r->conShown && !r->pstate) {
+                struct IOStdReq q = *s;
+                q.io_Command = CMD_WRITE; q.io_Flags = IOF_QUICK; q.io_Data = "\x9b" "0 p"; q.io_Length = 4;
+                oldBeginIO((struct IORequest *)&q, dev);
+                r->conShown = 0;
+            }
+            /* Draw again now: before, the cursor stayed erased until the next frame, so held keys and key repeat
+               (backspace too) showed it missing on every write and it flickered. A first rainbow on a new screen
+               needs RethinkDisplay: the main loop does that */
+            if (!r->conShown && (!cfg.rainbow || !active || rbScr == w->WScreen)) { noCop = 1; draw(r, active); noCop = 0; }
+        }
         ReleaseSemaphore(&sem);
     } else
         oldBeginIO(io, dev);
@@ -312,6 +370,7 @@ static BPTR newClose(__reg("a1") struct IORequest *io, __reg("a6") struct Device
     ObtainSemaphore(&sem);
     if ((r = find(io->io_Unit, 0))) {
         if (r->rb) rbRemove();   /* the screen may close next: our copper list must go first */
+        if (((struct ConUnit *)r->unit)->cu_Window && ((struct ConUnit *)r->unit)->cu_Window->WScreen == obScr) obRelease();   /* and our pen */
         dropSave(r);
         r->unit = NULL;
     }
@@ -346,21 +405,32 @@ csi:
     }
 }
 
-static WORD nearestPen(struct Screen *scr, LONG rgb)
+static void obRelease(void)
 {
-    ULONG t[3];
-    WORD i, best = 1, n = 1 << (scr->RastPort.BitMap->Depth > 8 ? 8 : scr->RastPort.BitMap->Depth);
-    LONG bd = 0x7fffffff;
-    for (i = 0; i < n; i++) {
-        LONG d = 0, k;
-        GetRGB32(scr->ViewPort.ColorMap, i, 1, t);
-        for (k = 0; k < 3; k++) {
-            LONG e = (LONG)(t[k] >> 24) - ((rgb >> (16 - 8 * k)) & 255);
-            d += e < 0 ? -e : e;
+    if (obScr && obPen >= 0) ReleasePen(obScr->ViewPort.ColorMap, obPen);
+    obScr = NULL; obPen = -1;
+}
+
+/* the cursor's pen without RAINBOW. A planar screen takes PEN, an RTG screen COLOR; either one alone serves both.
+   COLOR goes through ObtainBestPen: a free pen set to exactly that colour, else the nearest shared pen. No pen's
+   colour is ever changed, so no other UI in that pen is repainted. Neither given: the stock cursor's own pen,
+   the background with every plane flipped */
+static WORD userPen(struct Screen *scr, WORD bg)
+{
+    WORD dep = scr->RastPort.BitMap->Depth, n = 1 << (dep > 8 ? 8 : dep);
+    WORD rtg = !(GetBitMapAttr(scr->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD);
+    if (cfg.color >= 0 && (!rtg || cfg.rgb < 0)) return cfg.color & (n - 1);
+    if (cfg.rgb >= 0) {
+        if (obScr != scr || obRgb != cfg.rgb) {
+            struct TagItem tags[] = { { OBP_Precision, (ULONG)PRECISION_EXACT }, { TAG_DONE, 0 } };
+            obRelease();
+            obPen = (WORD)ObtainBestPenA(scr->ViewPort.ColorMap, ((cfg.rgb >> 16) & 255) * 0x01010101UL,
+                                         ((cfg.rgb >> 8) & 255) * 0x01010101UL, (cfg.rgb & 255) * 0x01010101UL, tags);
+            obScr = scr; obRgb = cfg.rgb;
         }
-        if (d < bd) { bd = d; best = i; }
+        if (obPen >= 0) return obPen;
     }
-    return best;
+    return (n - 1) ^ bg;
 }
 
 /* the colour wheel: 192 positions (6 ramps of 32), 0xRRGGBB, 8 bits per gun */
@@ -519,7 +589,7 @@ static void draw(struct Rec *r, int active)
     /* cu_XCP/cu_YCP give the stock cursor's cell on the ROM console (rigtest 'block matches stock cursor').
        cu_XCCP/cu_YCCP read 0,0 on UP-Term's console.device with its cursor hidden; not measured on the ROM's */
     WORD x = cu->cu_XROrigin + cu->cu_XCP * cu->cu_XRSize, y = cu->cu_YROrigin + cu->cu_YCP * cu->cu_YRSize;
-    WORD wd = cfg.width, pen = -1, x0, y0, x1, y1, lift = 0, sq = 0, rb = 0;
+    WORD wd = cfg.width, pen, x0, y0, x1, y1, lift = 0, sq = 0, rb = 0;
     x0 = x; y0 = y; x1 = x + cu->cu_XRSize - 1; y1 = y + cu->cu_YRSize - 1;
     if (cfg.style == LINE && wd < cu->cu_XRSize) x1 = x + wd - 1;
     if (cfg.style == UNDERLINE && wd < cu->cu_YRSize) y0 = y1 - wd + 1;
@@ -537,9 +607,11 @@ static void draw(struct Rec *r, int active)
         if (by0 < 0) by0 = 0;
         if (h < 0) h = 0;
         rb = 1;
-        if (by0 <= by1 && (by0 != rbY0 || by1 != rbY1 || h != rbH || pad != rbPad || off != rbOff)) { rbH = h; rbPad = pad; rbOff = off; rbCopper(by0, by1); }
-    } else if (cfg.rgb >= 0) pen = nearestPen(w->WScreen, cfg.rgb);
-    else if (cfg.color >= 0) pen = cfg.color;
+        if (by0 <= by1 && (by0 != rbY0 || by1 != rbY1 || h != rbH || pad != rbPad || off != rbOff)) {
+            if (noCop) rbStale = 1;   /* the main loop rebuilds it next frame; the cursor shows meanwhile */
+            else { rbH = h; rbPad = pad; rbOff = off; rbCopper(by0, by1); }
+        }
+    } else pen = userPen(w->WScreen, cu->cu_BgPen);
     if (sq) {   /* landing: flatter and wider */
         if (y1 - y0 >= 3) y0 += (y1 - y0 + 1) >> 2;
         x0--; x1++;
@@ -721,7 +793,7 @@ static void run(void)
             want = r->appOn && !r->conShown && (!active || r->hold > 0 || phaseOn || cfg.jump);   /* a hop is motion enough: no blink */
             if (r->hold > 0) r->hold -= d;
             if (r->drawn && (r->rb != (active && cfg.rainbow))) erase(r);   /* moved in or out of rainbow */
-            if (want && (!r->drawn || cfg.jump)) {   /* a jumping cursor is redrawn when its shape moves */
+            if (want && (!r->drawn || cfg.jump || rbStale)) {   /* a jumping cursor is redrawn when its shape moves */
                 draw(r, active);
                 if (cfg.rainbow && active && !r->rb && !warned) {
                     warned = 1;   /* RTG or no free pen: plain blink; tell the shell once */
@@ -730,6 +802,7 @@ static void run(void)
             } else if (!want && r->drawn) erase(r);
             r->typed = 0;
         }
+        rbStale = 0;
         ReleaseSemaphore(&sem);
     }
 
@@ -742,6 +815,7 @@ static void run(void)
             if (r->appOn && !r->conShown && !r->pstate) { conWrite(r, "\x9b p", 3); r->conShown = 1; }
         }
     rbRemove();
+    obRelease();
     ReleaseSemaphore(&sem);
     for (;;) {
         Forbid();
