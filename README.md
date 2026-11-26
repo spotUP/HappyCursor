@@ -1,145 +1,165 @@
-# Blink Mofo Blink
+# Happy Cursor
 
-A blinking cursor for the stock AmigaShell (console.device CON: windows).
-Kickstart 3.1+ (V40), plain 68000, no third-party libraries. One small binary: `BlinkMofoBlink`.
+Happy Cursor gives the stock AmigaShell a better cursor. It blinks, it can hop,
+it can carry a scrolling copper rainbow, and you choose its shape and colour.
+Text under the cursor stays readable: the cursor cell shows exactly two colours,
+the cursor colour and the colour of the text.
+
+It works in every console.device window: AmigaShell, CON: and RAW:.
+It needs Kickstart 3.1 (V40) or newer and runs on a plain 68000. It needs no
+third-party libraries. On RTG screens deeper than 8 bits it uses
+cybergraphics.library when that is installed (Picasso96 and CyberGraphX both
+provide it).
+
+## Install
+
+1. Copy `HappyCursor` to `C:` (or any directory in your path).
+2. To start it at every boot, add this line to `S:User-Startup`:
+
+       HappyCursor
+
+   Put your own options on the same line, for example `HappyCursor JUMP RAINBOW`.
+
+You can also start it from Workbench with a double-click. It then uses the
+defaults.
 
 ## Usage
 
-    BlinkMofoBlink [RATE=<ms>] [ON=<ms>] [OFF=<ms>] [COLOR=<pen>|#RRGGBB|NONE]
-                   [STYLE=BLOCK|LINE|UNDERLINE] [WIDTH=<px>]
-                   [RAINBOW] [NORAINBOW] [SPEED=<ticks>]
-                   [JUMP] [NOJUMP] [HEIGHT=<px>] [HOP=<ms>] [LEAD=<px>]
-                   [BARS=SCROLL|JUMP] [TYPING=JUMP|STILL] [QUIT]
+    HappyCursor [RATE=<ms>] [ON=<ms>] [OFF=<ms>]
+                [PEN=<n>] [COLOR=#RRGGBB|<n>|NONE]
+                [STYLE=BLOCK|LINE|UNDERLINE] [WIDTH=<px>]
+                [RAINBOW] [NORAINBOW] [SPEED=<ticks>] [BARS=SCROLL|JUMP] [LEAD=<px>]
+                [JUMP] [NOJUMP] [HEIGHT=<px>] [HOP=<ms>] [TYPING=JUMP|STILL]
+                [QUIT]
 
-The first run starts a background process and returns. Running it again with
-arguments changes the running copy (through its public port `BlinkMofoBlink`);
-only the options you give change. `QUIT` stops it and gives every console its
-normal cursor back. It can also be started from Workbench (defaults only).
+The first run starts a background process and returns at once.
 
-| Option | Meaning | Default |
-|---|---|---|
-| `RATE=<ms>` | Sets ON and OFF to the same time (symmetric blink). | 500 |
-| `ON=<ms>` | Time the cursor is visible in each blink. | 500 |
-| `OFF=<ms>` | Time the cursor is hidden in each blink. | 500 |
-| `COLOR=<pen>` | Draw the cursor in that pen number (0-255). | complement |
-| `COLOR=#RRGGBB` | Use the screen pen nearest to that colour (`$RRGGBB` and `0xRRGGBB` also work). | |
-| `COLOR=NONE` | Back to complement (invert all bitplanes, like the stock cursor). | |
-| `STYLE=BLOCK` | Full character cell. | BLOCK |
-| `STYLE=LINE` | Vertical bar at the left of the cell, WIDTH pixels wide. | |
-| `STYLE=UNDERLINE` | Bar at the bottom of the cell, WIDTH pixels high. | |
-| `WIDTH=<px>` | Bar size for LINE and UNDERLINE. | 2 |
-| `RAINBOW` | Scroll a copper rainbow through the cursor (native chipset only). | off |
-| `NORAINBOW` | Switch the rainbow off again. | |
-| `SPEED=<ticks>` | Rainbow scroll step, in 1/50 s ticks (1 = fastest). | 1 |
-| `BARS=SCROLL\|JUMP` | RAINBOW copper bars. `SCROLL`: the bars glide up and down through the cursor in a smooth eased ping-pong loop. `JUMP`: the bars ride up and down with the hopping cursor while their colours roll on. | `SCROLL` |
-| `JUMP` | The cursor hops like a happy little cursor: up on an arc, a small squash on landing. A hopping cursor does not blink. | off |
-| `NOJUMP` | Stop the hopping. | |
-| `TYPING=JUMP\|STILL` | `JUMP`: the cursor keeps hopping while you type. `STILL`: it rests on the ground while you type or output arrives, and hops again on the next frame after the last key. | `JUMP` |
-| `HEIGHT=<px>` | How high it hops. With RAINBOW the rainbow is this much taller than the cell. | 16 |
-| `HOP=<ms>` | Time for one hop, take-off to take-off (at least 80). | 400 |
-| `LEAD=<px>` | RAINBOW fine tuning: how far left of the cursor the copper starts, in low resolution pixels. Change it only if the rainbow sits beside the cursor. | 11 |
-| `QUIT` | Stop the running copy. | |
+## Arguments
 
-Times are rounded down to 20 ms steps. The program runs one step per video
-frame (50 per second on PAL) and counts real frames, so the times hold when the
-machine is busy. Only the active window blinks; inactive
-windows show a steady cursor. With JUMP the cursor stays drawn and only hops. While you type or output arrives, the cursor
-stays on for one ON period, so it does not flicker during typing.
+All times are in milliseconds and are rounded down to 20 ms steps. The program
+counts real video frames, so the times hold when the machine is busy.
 
-Examples:
+| Argument | What it does | Default | Example |
+|---|---|---|---|
+| `RATE=<ms>` | Sets ON and OFF to the same time. | 500 | `HappyCursor RATE=400` |
+| `ON=<ms>` | How long the cursor is visible in each blink. | 500 | `HappyCursor ON=700` |
+| `OFF=<ms>` | How long the cursor is hidden in each blink. | 500 | `HappyCursor OFF=300` |
+| `PEN=<n>` | Palette index (0 to 255) for the cursor. Used first on planar screens. | none: the inverse of the background pen, like the stock cursor | `HappyCursor PEN=3` |
+| `COLOR=#RRGGBB` | Cursor colour as red, green, blue. Used first on RTG screens. `$RRGGBB` and `0xRRGGBB` also work. | none | `HappyCursor COLOR=#FF8800` |
+| `COLOR=<n>` | Same as `PEN=<n>`. | | `HappyCursor COLOR=2` |
+| `COLOR=NONE` | Forget PEN and COLOR: back to the default colour. | | `HappyCursor COLOR=NONE` |
+| `STYLE=BLOCK` | The cursor fills the whole character cell. | BLOCK | `HappyCursor STYLE=BLOCK` |
+| `STYLE=LINE` | A vertical bar at the left of the cell. | | `HappyCursor STYLE=LINE` |
+| `STYLE=UNDERLINE` | A bar at the bottom of the cell. | | `HappyCursor STYLE=UNDERLINE` |
+| `WIDTH=<px>` | Bar size for LINE and UNDERLINE, in pixels. | 2 | `HappyCursor STYLE=LINE WIDTH=3` |
+| `RAINBOW` | A copper rainbow scrolls through the cursor. Planar screens only. | off | `HappyCursor RAINBOW` |
+| `NORAINBOW` | Switch the rainbow off. | | `HappyCursor NORAINBOW` |
+| `SPEED=<ticks>` | Rainbow scroll step, in 1/50 second ticks. 1 is the fastest. | 1 | `HappyCursor RAINBOW SPEED=2` |
+| `BARS=SCROLL` | The rainbow bars glide up and down through the cursor. | SCROLL | `HappyCursor RAINBOW BARS=SCROLL` |
+| `BARS=JUMP` | The rainbow bars ride up and down with the hopping cursor. | | `HappyCursor RAINBOW JUMP BARS=JUMP` |
+| `LEAD=<px>` | Rainbow fine tuning: how far left of the cursor the copper starts, in low resolution pixels. Change it only if the rainbow sits beside the cursor. | 11 | `HappyCursor LEAD=12` |
+| `JUMP` | The cursor hops: up on an arc, with a small squash on landing. A hopping cursor does not blink. | off | `HappyCursor JUMP` |
+| `NOJUMP` | Stop the hopping. | | `HappyCursor NOJUMP` |
+| `HEIGHT=<px>` | How high the cursor hops, in pixels. | 16 | `HappyCursor JUMP HEIGHT=4` |
+| `HOP=<ms>` | Time for one hop, take-off to take-off. At least 80. | 400 | `HappyCursor JUMP HOP=600` |
+| `TYPING=JUMP` | The cursor keeps hopping while you type. | JUMP | `HappyCursor TYPING=JUMP` |
+| `TYPING=STILL` | The cursor rests while you type or output arrives, and hops again after the last key. | | `HappyCursor TYPING=STILL` |
+| `QUIT` | Stop the running copy and give every console its normal cursor back. | | `HappyCursor QUIT` |
 
-    BlinkMofoBlink RATE=400
-    BlinkMofoBlink STYLE=UNDERLINE WIDTH=2 COLOR=#FF8800
-    BlinkMofoBlink ON=700 OFF=300
-    BlinkMofoBlink RAINBOW SPEED=2
-    BlinkMofoBlink JUMP HEIGHT=4 HOP=600 RAINBOW
-    BlinkMofoBlink QUIT
+Only the active window blinks and hops. Inactive windows show a steady cursor.
+While you type or output arrives, the cursor stays on for one ON period, so it
+does not blink away under your fingers.
 
-## How it works, and why this approach
+### Rainbow and colour
 
-The program patches console.device `BeginIO` and `CloseDevice` with
-`SetFunction`. It hides the console's own cursor (`CSI 0 SP p`, sent only
-between escape sequences) and draws its own cursor at the console's cursor
-cell. First it copies the pixels under the cursor into a small bitmap
-(`ClipBlit`), then fills the cursor solid in its pen (`RectFill`, `JAM1`), or
-inverts it (`COMPLEMENT`) when no COLOR is set. Erasing blits the saved pixels
-back, so every pixel comes back exactly. A solid fill keeps one colour over
-text too; the earlier masked XOR fill turned text pixels a third colour when a
-hopping cursor crossed the line above.
+PEN and COLOR turn RAINBOW off, both at first start and in the running copy,
+because the rainbow sets the cursor colour itself. Give `RAINBOW` again to turn
+it back on. `RAINBOW` in the same command as a colour wins:
+`HappyCursor COLOR=#FF0000 RAINBOW` keeps the rainbow and stores red for later.
 
-Why self-drawn instead of patching the console's internal cursor routine:
-that routine is not a public vector and differs between console.device
-versions, so a patch there breaks on some Kickstarts. Saving and restoring uses
-only public calls. The program erases its cursor inside the
-`BeginIO` patch, before every console write, under one semaphore. The console
-therefore always draws on clean pixels, and typed text or output is never
-corrupted.
+- Options that RAINBOW overrides: `PEN` and `COLOR`.
+- Options that only matter with RAINBOW: `SPEED`, `BARS` and `LEAD`.
+- Options that work together with RAINBOW: `STYLE`, `WIDTH`, `JUMP`, `HEIGHT`,
+  `HOP` and `TYPING`. ON, OFF and RATE apply while the cursor does not hop.
+
+## Planar and RTG screens
+
+Happy Cursor picks the colour by the type of screen the window is on:
+
+- Planar screens (OCS, ECS, AGA, 2 to 256 colours): `PEN` is used first. If you
+  gave only `COLOR=#RRGGBB`, the nearest pen comes from `ObtainBestPen`.
+- RTG screens (Picasso96, CyberGraphX): `COLOR=#RRGGBB` is used first, through
+  `ObtainBestPen`. If you gave only `PEN`, that pen is used.
+- With neither, the cursor uses the inverse of the background pen, the same
+  colour as the stock cursor.
+
+For a plain colour Happy Cursor never changes a palette register. A pen from
+`ObtainBestPen` is shared, so the rest of the screen keeps its colours. The pen
+is released when the window closes and on `QUIT`.
+
+## Change the running copy
+
+Run `HappyCursor` again with new options. The running copy gets them through
+its public port `HappyCursor`. Only the options you give change:
+
+    HappyCursor JUMP
+    HappyCursor HEIGHT=6
+    HappyCursor STYLE=UNDERLINE COLOR=#00FF00
+
+## QUIT
+
+    HappyCursor QUIT
+
+This removes the copper list, releases any pen, takes out the console.device
+patch and gives every console its own cursor back, where the program in it
+wants one. If another program patched console.device after Happy Cursor, `QUIT`
+waits and tries again every 5 seconds until that patch is gone, so it never
+cuts the other patch out.
+
+## How it works
+
+Happy Cursor patches console.device `BeginIO` and `CloseDevice` with
+`SetFunction`. It hides the console's own cursor and draws its own at the
+console's cursor cell. It first copies the pixels under the cursor into a small
+bitmap. It then draws the cell as inverse video: every background pixel takes
+the cursor colour and every other pixel takes the background colour (or the
+text colour, when the cursor colour is the background colour). To erase, it
+puts the saved pixels back, so every pixel comes back exactly.
+
+Before every console write the cursor is erased, so the console always draws
+on clean pixels. Right after the write the cursor is drawn again inside the
+patch, so a held or repeating key never leaves a frame without a cursor.
 
 The patch also follows the program's own cursor requests (`CSI SP p`,
-`CSI 0 SP p`, `ESC c`). A program that hides the cursor keeps it hidden. On
-`QUIT` the console cursor comes back wherever the program wants one.
+`CSI 0 SP p`, `ESC c`). A program that hides the cursor keeps it hidden.
 
-RAINBOW: the program draws the cursor in one pen and a user copper list
-(`UCopIns` on the screen's ViewPort) changes that pen's `COLORxx` register on
-every scanline of the rainbow band. The band is the whole travel of the cursor:
-the character cell plus HEIGHT lines above it with JUMP (24 lines with the
-defaults), the cell alone without JUMP. One full turn of the colour wheel runs
-from the top of the band to the bottom. On every SPEED step the list is rebuilt
-with the colours shifted (4 of 192 wheel positions) and installed with
-`RethinkDisplay`. When the cursor or the window moves, the list moves with it.
+RAINBOW draws the cursor in one pen and puts a user copper list on the screen
+that changes that pen's colour register on every line of the rainbow band. An
+exclusive pen is used when the screen has a free one. On a full 16-colour
+screen the copper confines the colour to the cursor columns instead.
 
-The pen: an exclusive pen (`ObtainPen`, highest free of pens 1-31) if the
-screen has a free one. Then nothing else uses the pen, each line gets one
-`CWAIT` and the colour holds for the whole line; on AGA (`GFXB_AA_ALICE`) it is
-24-bit (high nibbles with `BPLCON3` LOCT=0, low nibbles with LOCT=1). A full
-16-colour screen has no free pen; there the cursor uses the screen's own pen
-(15 XOR background), which the backdrop or other windows can use too. In that
-case the copper confines the colour to the cursor columns: each line waits for
-the beam just left of the cursor (LEAD), sets the rainbow colour and with the
-next instruction writes the stock colour back. A copper instruction takes 8 low
-resolution pixels (2 hires text cells), so the rainbow window is 2 cells wide
-and the colour is 12-bit (a 24-bit pair would end after the cursor). On AGA the
-low nibbles of the stock colour follow 3 instructions later.
+## Known limits
 
-JUMP: on every 20 ms step the cursor rectangle is lifted by a parabolic arc
-(3/4 of the hop in the air) and, just after landing, drawn a quarter flatter and
-one pixel wider on each side. A moved cursor is erased (its saved pixels put back)
-and drawn again, so drawing above the cell is as reversible as drawing in it, and
-it is still erased before every console write. It works with every STYLE and with RAINBOW: with BARS=SCROLL the
-bars glide up and down the band in an eased ping-pong loop (cosine easing, one
-step per SPEED ticks, 128 steps per round trip); with BARS=JUMP they ride up
-with the cursor on every hop. A hopping cursor does not blink: ON, OFF and RATE apply only
-without JUMP. It keeps hopping while you type; TYPING=STILL keeps it on the
-ground while you type. Inactive windows do not hop.
-
-## Limits
-
-- Only console.device windows (CON:, RAW:, AmigaShell). Programs that draw their
-  own cursor (editors with their own screen) are not changed.
-- Window resize: the console redraws the window itself; the program then skips
-  its erase, so a resize never leaves a stale cursor.
+- Only console.device windows. Programs that draw their own cursor (editors on
+  their own screen) are not changed. UP-Term's own console.device is refused.
 - At most 32 console windows are tracked at a time.
-- If another program patches console.device after this one, `QUIT` waits (and
-  retries every 5 s) until that patch is gone, so it never cuts the other patch.
+- After a window resize the console redraws the window itself; Happy Cursor
+  then skips one erase, so no stale cursor is left.
+- RTG screens deeper than 8 bits need cybergraphics.library for readable text
+  under the cursor. Without it the cursor is a solid block that hides the
+  character under it.
 - RAINBOW:
-  - Native chipset screens only (OCS/ECS/AGA planar). On RTG (Picasso96,
-    CyberGraphX) the cursor falls back to a plain blink and the program writes
-    one message to the shell.
-  - Colours are 12-bit on OCS/ECS, 24-bit on AGA with an exclusive pen, 12-bit
-    with the shared pen.
-  - Shared pen (16-colour screen with no free pen): pixels in that pen within
-    about 2 text cells left and 1 right of the cursor on the band lines show the
-    rainbow too. On AGA, pixels in that pen up to about 5 cells right of the
-    cursor show the stock colour rounded to 12 bits. The landing squash can
-    put its 1 pixel widening outside the rainbow window.
-  - LEAD is measured on FS-UAE. On real hardware or other emulators the
-    rainbow can sit one copper step off; correct it with `LEAD=<px>`.
-  - Exclusive pen: programs that draw with fixed pen numbers can still show
+  - Native chipset screens only. On RTG the cursor stays plain and one message
+    goes to the shell.
+  - Colours are 12-bit on OCS and ECS, 24-bit on AGA with an exclusive pen, and
+    12-bit with a shared pen.
+  - With a shared pen (16-colour screen, no free pen), pixels in that pen near
+    the cursor on the band lines show the rainbow too.
+  - With an exclusive pen, programs that draw with fixed pen numbers can show
     the rainbow on the band lines.
-  - One rainbow cursor at a time: the active window. Other windows show a plain
-    cursor.
-  - The copper list is removed and the pen released on `QUIT`, on `NORAINBOW`
-    and when the console window closes.
+  - LEAD is measured on FS-UAE. On real hardware the rainbow can sit one copper
+    step off; correct it with `LEAD=<px>`.
+  - One rainbow cursor at a time: the active window's.
 
 ## Build
 

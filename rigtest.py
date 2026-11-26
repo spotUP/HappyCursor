@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rigtest.py -- BlinkMofoBlink on rig $UPTERM_RIG (16 if unset): waits for the build and the rig, switches to AGA,
+"""rigtest.py -- HappyCursor on rig $UPTERM_RIG (16 if unset): waits for the build and the rig, switches to AGA,
 checks the tool refuses UP-Term's console.device, then on the ROM console measures blink / jump / text /
 rainbow / quit with pixel reads, writes rigtest-result.txt, leaves the rig up.
 Run: UPTERM_RIG=16 UPTERM_ROOT=... python3 rigtest.py"""
@@ -18,7 +18,7 @@ def rig(*a):
                           capture_output=True, text=True)
 
 # 1. wait for the build and the rig (this is the background job's own wait)
-src, binp = os.path.join(HERE, 'blinkmofoblink.c'), os.path.join(HERE, 'BlinkMofoBlink')
+src, binp = os.path.join(HERE, 'happycursor.c'), os.path.join(HERE, 'HappyCursor')
 t0 = time.time()
 while os.path.getmtime(binp) < os.path.getmtime(src):
     if time.time() - t0 > 7200: say('[ERROR] build never landed'); sys.exit(1)
@@ -57,8 +57,8 @@ if os.environ.get('SKIP_AGA') != '1':
     time.sleep(10)
 # the rig boots with UP-Term's own CON: handler and console.device; this tool is for the ROM's. A copy left running
 # and shells left open by an earlier run would keep the UP-Term device in play (the tool patches the first it finds)
-ex('RAM:BMB QUIT'); time.sleep(2)
-for t in ('BlinkTest', 'BlinkTest2', 'AmigaShell'):
+ex('RAM:BMB QUIT'); ex('RAM:HappyCursor QUIT'); time.sleep(2)   # the old name too: a copy from before the rename
+for t in ('HappyTest', 'HappyTest2', 'AmigaShell'):
     for _ in range(3):
         w = ami.window(t)
         if not w: break
@@ -67,21 +67,21 @@ for t in ('BlinkTest', 'BlinkTest2', 'AmigaShell'):
 results = {}
 def verdict(name, ok, detail):
     results[name] = ok; say('[%s] %s: %s' % ('PASS' if ok else 'FAIL', name, detail))
-ami.put(binp, 'RAM:BMB')
+ami.put(binp, 'RAM:HappyCursor')
 # UP-Term's console.device in a real window: the tool must say so, return WARN and start nothing (no port, no patch)
 ex('UPConsole CON ON'); ex('UPConsole DEVICE ON')
 say('console', ' / '.join(ex('UPConsole STATUS')[1].strip().splitlines()[:3]))
-open_window('BlinkUP')
-rc, o = ex('RAM:BMB'); time.sleep(2)
-rcq, oq = ex('RAM:BMB QUIT')
+open_window('HappyUP')
+rc, o = ex('RAM:HappyCursor'); time.sleep(2)
+rcq, oq = ex('RAM:HappyCursor QUIT')
 verdict('refuses UP-Term console', rc == 5 and 'needs the stock ROM console.device' in o and rcq == 5 and 'not running' in oq,
         'rc %d %r; then QUIT rc %d %r' % (rc, o.strip(), rcq, oq.strip()))
 ami.req(0x08, bytes([4]) + b'EndShell\r'); time.sleep(2)
 ex('UPConsole CON OFF'); ex('UPConsole DEVICE OFF')
 say('console', ' / '.join(ex('UPConsole STATUS')[1].strip().splitlines()[:3]))
 say('scrmode', ex('Version graphics.library')[1].strip())
-box = open_window('BlinkTest')
-say('window', box, 'active', ami.window('BlinkTest')['active'])
+box = open_window('HappyTest')
+say('window', box, 'active', ami.window('HappyTest')['active'])
 inner = (box[0] + 6, box[1] + 14, box[2] - 30, box[3] - 18)
 
 def grab():
@@ -97,7 +97,7 @@ def frames(n, dt):
     f = []
     for _ in range(n): f.append(grab()); time.sleep(dt)
     return f
-def bmb(args): rc, o = ex('RAM:BMB ' + args); return rc, o.strip()
+def bmb(args): rc, o = ex('RAM:HappyCursor ' + args); return rc, o.strip()
 g0 = grab()                                         # the stock cursor, steady
 say('start', bmb('ON=20 OFF=5000'))
 time.sleep(1.5); ref = grab()                      # our cursor hidden (1 tick on per 5 s)
@@ -130,6 +130,48 @@ qs = [bbox(b, f) for f in frames(8, 0.15)]
 rc2, o2 = bmb('QUIT')
 verdict('quit restores stock cursor', d is not None and all(q is None for q in qs) and rc2 == 5, 'stock cursor steady %s, second QUIT rc %d %r' % (all(q is None for q in qs), rc2, o2))
 
+# item 2: the cursor over text is one solid colour and the text under it stays readable, in two pens only. The old
+# COMPLEMENT fill turned text pixels into pen^(n-1), a colour that is neither the text pen nor the background pen
+def cell_pairs(a, b, c):
+    x0, y0, w, h = c
+    return [(b[y][x * 3:x * 3 + 3], a[y][x * 3:x * 3 + 3]) for y in range(y0, y0 + h) for x in range(x0, x0 + w)]
+bmb('ON=9000 OFF=20 NOJUMP STYLE=BLOCK'); time.sleep(1)
+ami.req(0x08, bytes([4]) + b'XXXXXXXX')
+for _ in range(4): ami.key(0x4F)                  # cursor left: the cursor now sits on an X
+time.sleep(1); a = grab()
+bmb('ON=20 OFF=9000'); time.sleep(1.5); b = grab()
+c = bbox(a, b)
+if c:
+    pairs = cell_pairs(a, b, c)
+    from collections import Counter
+    under = Counter(p[0] for p in pairs); bgc = under.most_common(1)[0][0]
+    txt = set(under) - {bgc}
+    on_bg = set(p[1] for p in pairs if p[0] == bgc); on_txt = set(p[1] for p in pairs if p[0] != bgc)
+    cp = next(iter(on_bg)) if len(on_bg) == 1 else None
+    ok = bool(txt) and cp is not None and cp != bgc and len(on_txt) == 1 and on_txt <= ({bgc} | txt) and cp not in on_txt
+else:
+    ok, txt, on_bg, on_txt, cp = False, set(), set(), set(), None
+verdict('cursor over text is solid and readable', ok, 'cell %s, under: background %s text %s; drawn: on background %s on text %s'
+        % (c, bgc if c else None, sorted(txt), sorted(on_bg), sorted(on_txt)))
+ami.key(0x32, 0x0008)                             # Ctrl-X: the shell drops the typed line
+
+# item 4: the cursor stays on screen while a key is held and repeats (typing, then backspace)
+bmb('ON=9000 OFF=20'); time.sleep(1)
+def count(f, col): return sum(r[x:x + 3] == col for r in f for x in range(0, len(r), 3))
+def hold(code, secs):
+    with ami._conn() as conn: ami._keys(conn, [(code, 0)])
+    fs, t = [], time.time()
+    while time.time() - t < secs: fs.append(grab())
+    with ami._conn() as conn: ami._keys(conn, [(code | 0x80, 0)])
+    return fs
+base_n = count(b, cp) if cp else 0   # b: the cursor off, so other pixels in the cursor colour
+fs = hold(0x32, 2.5) + hold(0x41, 3.5)            # x held, then backspace held
+time.sleep(0.5); ami.key(0x32, 0x0008)
+ns = [count(f, cp) - base_n for f in fs] if cp else []
+verdict('cursor stays during key repeat', bool(ns) and min(ns) >= 20, 'frames %d, cursor pixels min %s max %s, frames without cursor %d'
+        % (len(ns), min(ns, default=None), max(ns, default=None), sum(n < 20 for n in ns)))
+bmb('QUIT'); time.sleep(1)
+
 # rainbow: the copper output is only on the emulator's real picture, not in the guest's pens: capture the FS-UAE window
 def capture(name):
     import pathlib, re
@@ -151,7 +193,7 @@ def saturated(im):
             r, g, b = px[x, y]
             if max(r, g, b) - min(r, g, b) > 140 and max(r, g, b) > 200: rows.setdefault(y, set()).add((r, g, b)); saturated.xs.setdefault(y, []).append(x)
     return rows
-box = open_window('BlinkTest2')
+box = open_window('HappyTest2')
 base = saturated(capture('base'))
 say('rainbow start', bmb('RAINBOW ON=5000 OFF=20 STYLE=BLOCK SPEED=1'))
 time.sleep(1.5); r1 = saturated(capture('rb1')); x1 = [x for y, v in saturated.xs.items() if y not in base for x in v]; time.sleep(0.5); r2 = saturated(capture('rb2'))
@@ -174,6 +216,12 @@ for i in range(6):
     r = saturated(capture('rj%d' % i)); ys = [y for y in r if y not in base]
     if ys: tops.add(min(ys))
 verdict('rainbow follows jump', len(tops) >= 2, 'rainbow top rows %s' % sorted(tops))
+# item 5: an explicit colour turns RAINBOW off in the running copy; RAINBOW turns it back on
+bmb('COLOR=1'); time.sleep(1.5)
+rc_ = saturated(capture('rc')); left = [y for y in rc_ if y not in base]
+bmb('RAINBOW'); time.sleep(1.5)
+rr = saturated(capture('rr')); back = [y for y in rr if y not in base]
+verdict('COLOR turns rainbow off', not left and len(back) >= 4, 'saturated rows after COLOR=1: %d, after RAINBOW: %d' % (len(left), len(back)))
 bmb('QUIT'); time.sleep(2)
 rq = saturated(capture('rq')); left = [y for y in rq if y not in base]
 verdict('quit removes copper list', not left, 'saturated rows left %d' % len(left))
@@ -182,5 +230,5 @@ subprocess.run(['rm', '-rf', SHOTS])
 say('ALL PASS' if all(results.values()) else 'SOME FAIL', sum(results.values()), '/', len(results))
 # leave the rig up for the owner's eye check: a fresh shell with the tool running
 box = open_window('AmigaShell', 560, 160)
-ami.req(0x08, bytes([4]) + b'RAM:BMB JUMP RAINBOW\r'); time.sleep(2)
-say('eye check: AmigaShell window open, RAM:BMB JUMP RAINBOW typed, rig %s left running' % RIGN)
+ami.req(0x08, bytes([4]) + b'RAM:HappyCursor JUMP RAINBOW\r'); time.sleep(2)
+say('eye check: AmigaShell window open, RAM:HappyCursor JUMP RAINBOW typed, rig %s left running' % RIGN)

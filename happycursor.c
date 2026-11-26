@@ -252,6 +252,26 @@ static struct Rec *find(struct Unit *u, int add)
     return fr;
 }
 
+/* cybergraphics.library (Picasso96 and CyberGraphX both provide it): only for screens deeper than 8 bits, where
+   there are no pen numbers to read back. LVOs from cybergraphics.fd; the NDK has no CGX headers */
+static struct Library *CyberGfxBase;
+static ULONG cgxRead(__reg("a6") struct Library *b, __reg("a1") struct RastPort *rp, __reg("d0") UWORD x,
+                     __reg("d1") UWORD y) = "\tjsr\t-108(a6)";
+static LONG cgxWrite(__reg("a6") struct Library *b, __reg("a1") struct RastPort *rp, __reg("d0") UWORD x,
+                     __reg("d1") UWORD y, __reg("d2") ULONG argb) = "\tjsr\t-114(a6)";
+static ULONG penRgb(struct ColorMap *cm, LONG pen)
+{
+    ULONG c[3];
+    GetRGB32(cm, (ULONG)pen, 1, c);
+    return (c[0] >> 8 & 0xff0000) | (c[1] >> 16 & 0xff00) | c[2] >> 24;
+}
+static LONG dist(ULONG a, ULONG b)
+{
+    LONG r = (LONG)(a >> 16 & 0xff) - (LONG)(b >> 16 & 0xff), g = (LONG)(a >> 8 & 0xff) - (LONG)(b >> 8 & 0xff),
+         l = (LONG)(a & 0xff) - (LONG)(b & 0xff);
+    return r * r + g * g + l * l;
+}
+
 static void dropSave(struct Rec *r)
 {
     if (r->save) FreeBitMap(r->save);
@@ -277,7 +297,8 @@ static int fill(struct Rec *r)
     if (!r->save) {
         WORD sw = wd < 32 ? 32 : (wd + 15) & ~15, sh = ht < 32 ? 32 : ht;
         r->save = AllocBitMap(sw, sh, dep, 0, sb);
-        r->tmp = AllocBitMap(sw, 1, dep > 8 ? 8 : dep, 0, NULL);   /* plain planes: the temp row of the pixel array calls */
+        /* planar: the one-row temp of the pixel array calls; deeper: a full friend bitmap the cell is drawn in */
+        r->tmp = dep > 8 ? AllocBitMap(sw, sh, dep, 0, sb) : AllocBitMap(sw, 1, dep, 0, NULL);
         r->pix = AllocVec((ULONG)sw * sh, MEMF_ANY);
         if (!r->save || !r->tmp || !r->pix) { dropSave(r); return 0; }
         r->sw = sw; r->sh = sh; r->sd = dep;
@@ -293,7 +314,21 @@ static int fill(struct Rec *r)
         ReadPixelArray8(&srp, 0, 0, wd - 1, ht - 1, p, &trp);
         for (i = 0; i < n; i++, p++) *p = *p == bg ? (UBYTE)r->pen : (UBYTE)txt;
         WritePixelArray8(&rp, r->x0, r->y0, r->x1, r->y1, r->pix, &trp);
-    } else {   /* shortcut: a true-colour RTG screen has no pens to read back; the cursor is solid and hides the text */
+    } else if (CyberGfxBase) {
+        /* no pens to read back: a pixel nearer the background colour than the text colour is background. The cell
+           is built in tmp (no layers there) and blitted in, so the window's clipping holds */
+        struct ColorMap *cm = w->WScreen->ViewPort.ColorMap;
+        WORD bg = cu->cu_BgPen, x, y;
+        ULONG cbg = penRgb(cm, bg), cfg_ = penRgb(cm, cu->cu_FgPen), cur = penRgb(cm, r->pen),
+              ctx = r->pen == bg ? cfg_ : cbg, v;
+        InitRastPort(&trp); trp.BitMap = r->tmp;
+        for (y = 0; y < ht; y++)
+            for (x = 0; x < wd; x++) {
+                v = cgxRead(CyberGfxBase, &srp, (UWORD)x, (UWORD)y) & 0xffffff;
+                cgxWrite(CyberGfxBase, &trp, (UWORD)x, (UWORD)y, dist(v, cbg) <= dist(v, cfg_) ? cur : ctx);
+            }
+        ClipBlit(&trp, 0, 0, &rp, r->x0, r->y0, wd, ht, 0xc0);
+    } else {   /* shortcut: deep screen without cybergraphics.library: a solid cell that hides the text */
         SetAPen(&rp, r->pen);
         RectFill(&rp, r->x0, r->y0, r->x1, r->y1);
     }
@@ -725,6 +760,7 @@ static void run(void)
 
     GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 39);
     IntuitionBase = (struct IntuitionBase *)OpenLibrary("intuition.library", 39);
+    CyberGfxBase = OpenLibrary("cybergraphics.library", 40);   /* optional: only screens deeper than 8 bits use it */
     rp = CreateMsgPort();
     bgreq = rp ? (struct IOStdReq *)CreateIORequest(rp, sizeof(struct IOStdReq)) : NULL;
     bp = AllocMem(sizeof(*bp), MEMF_PUBLIC | MEMF_CLEAR);
@@ -839,6 +875,7 @@ out:
     if (bp) FreeMem(bp, sizeof(*bp));
     if (bgreq) DeleteIORequest((struct IORequest *)bgreq);
     if (rp) DeleteMsgPort(rp);
+    if (CyberGfxBase) CloseLibrary(CyberGfxBase);
     if (IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
     if (GfxBase) CloseLibrary((struct Library *)GfxBase);
 }
