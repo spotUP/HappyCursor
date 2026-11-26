@@ -89,6 +89,7 @@ static WORD jt;                     /* JUMP phase, ticks into the hop */
 static struct UCopList *rbList;
 
 static void run(void);
+static LONG romConsole(void);
 static void scan(struct Rec *r, UBYTE *p, LONG len);
 static LONG parseColor(UBYTE *s, struct Cfg *c);
 /* 68000: no 32-bit divide without a library, so count 20 ms steps */
@@ -155,6 +156,10 @@ LONG entry(void)
         Permit();
         if (bp) PutStr(a[9] ? "BlinkMofoBlink: stopping\n" : "BlinkMofoBlink: running copy updated\n");
         else if (a[9]) { PutStr("BlinkMofoBlink: not running\n"); rc = RETURN_WARN; }
+        else if (!romConsole()) {
+            PutStr("BlinkMofoBlink: needs the stock ROM console.device; UP-Term console is active, use its own cursor settings.\n");
+            rc = RETURN_WARN;
+        }
         else {
             struct CommandLineInterface *cli = BADDR(me->pr_CLI);
             struct TagItem tags[] = {
@@ -484,7 +489,7 @@ static APTR vec(struct Device *d, LONG off) { return *(APTR *)((UBYTE *)d + off 
 /* Returns the device to patch. A second device with the name console.device can exist: on rig 16 OpenDevice
    gave 1010C2C8 and the Shell window used 1000C970, so the patch on our own open saw no write at all
    (2026-11-26). The device that a real console window uses is the one that counts; ours is the fallback. */
-static struct Device *learn(struct Device *con)
+static struct Device *learn(struct Device *con, WORD record)
 {
     struct Device *real = NULL;
     struct MsgPort *ports[MAXUNITS];
@@ -514,15 +519,35 @@ static struct Device *learn(struct Device *con)
             while (a && *a && *a == *b) a++, b++;
             if (a && *a == *b && (!real || real == io->io_Device)) {
                 real = io->io_Device;
-                ObtainSemaphore(&sem);
-                find(io->io_Unit, 1);
-                ReleaseSemaphore(&sem);
+                if (record) {
+                    ObtainSemaphore(&sem);
+                    find(io->io_Unit, 1);
+                    ReleaseSemaphore(&sem);
+                }
             }
         }
         DoPkt(ports[i], ACTION_UNDISK_INFO, 0, 0, 0, 0, 0);
     }
     FreeMem(id, sizeof(*id));
     return real ? real : con;
+}
+
+/* The ROM's console.device lives in Kickstart: its name string is in no MemHeader (a MAPROM copy keeps that out of
+   the list too). UP-Term's console.device is in RAM, and on it this tool draws at cell 0,0 in the wrong colour
+   (rig 16, 2026-11-26), so the tool patches only the ROM one.
+   shortcut: a newer console.device loaded into RAM with LoadModule is refused as well; allow it by version if asked */
+static LONG romConsole(void)
+{
+    struct MsgPort *mp = CreateMsgPort();
+    struct IOStdReq *io = mp ? (struct IOStdReq *)CreateIORequest(mp, sizeof(struct IOStdReq)) : NULL;
+    LONG rom = 1;   /* cannot tell: let run() try, as before */
+    if (io && !OpenDevice("console.device", (ULONG)-1, (struct IORequest *)io, 0)) {
+        rom = !TypeOfMem(learn(io->io_Device, 0)->dd_Library.lib_Node.ln_Name);
+        CloseDevice((struct IORequest *)io);
+    }
+    if (io) DeleteIORequest((struct IORequest *)io);
+    if (mp) DeleteMsgPort(mp);
+    return rom;
 }
 
 static void run(void)
@@ -553,7 +578,8 @@ static void run(void)
     bp->mp.mp_MsgList.lh_TailPred = (struct Node *)&bp->mp.mp_MsgList.lh_Head;
     bp->cfg = cfg;
 
-    con = learn(con);
+    con = learn(con, 1);
+    if (TypeOfMem(con->dd_Library.lib_Node.ln_Name)) { CloseDevice((struct IORequest *)bgreq); goto out; }   /* see romConsole */
     bgreq->io_Device = con;   /* our writes go to the device the windows use */
     Forbid();
     oldBeginIO = (BeginIOFn)SetFunction((struct Library *)con, DEV_BEGINIO, (APTR)newBeginIO);

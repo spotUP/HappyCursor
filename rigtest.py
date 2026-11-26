@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""rigtest.py -- BlinkMofoBlink on rig 16: waits for the build and the rig, switches to AGA,
-measures blink / jump / text / rainbow / quit with pixel reads, writes rigtest-result.txt, stops the rig.
+"""rigtest.py -- BlinkMofoBlink on rig $UPTERM_RIG (16 if unset): waits for the build and the rig, switches to AGA,
+checks the tool refuses UP-Term's console.device, then on the ROM console measures blink / jump / text /
+rainbow / quit with pixel reads, writes rigtest-result.txt, leaves the rig up.
 Run: UPTERM_RIG=16 UPTERM_ROOT=... python3 rigtest.py"""
 import os, struct, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
+RIGN = os.environ.get('UPTERM_RIG', '16')
 RIGDIR = '/Users/spot/Code/UP-Term/vtcon/tools/rig'
 sys.path.insert(0, RIGDIR)
 OUT = os.path.join(HERE, 'rigtest-result.txt')
@@ -56,9 +58,21 @@ for t in ('BlinkTest', 'BlinkTest2', 'AmigaShell'):
         if not w: break
         ami.raise_window(t); time.sleep(1); b = w['box']; ami.click_px(b[0] + b[2] // 2, b[1] + b[3] // 2); time.sleep(1)
         ami.req(0x08, bytes([4]) + b'EndShell\n'); time.sleep(2)
+results = {}
+def verdict(name, ok, detail):
+    results[name] = ok; say('[%s] %s: %s' % ('PASS' if ok else 'FAIL', name, detail))
+ami.put(binp, 'RAM:BMB')
+# UP-Term's console.device in a real window: the tool must say so, return WARN and start nothing (no port, no patch)
+ex('UPConsole CON ON'); ex('UPConsole DEVICE ON')
+say('console', ' / '.join(ex('UPConsole STATUS')[1].strip().splitlines()[:3]))
+open_window('BlinkUP')
+rc, o = ex('RAM:BMB'); time.sleep(2)
+rcq, oq = ex('RAM:BMB QUIT')
+verdict('refuses UP-Term console', rc == 5 and 'needs the stock ROM console.device' in o and rcq == 5 and 'not running' in oq,
+        'rc %d %r; then QUIT rc %d %r' % (rc, o.strip(), rcq, oq.strip()))
+ami.req(0x08, bytes([4]) + b'EndShell\n'); time.sleep(2)
 ex('UPConsole CON OFF'); ex('UPConsole DEVICE OFF')
 say('console', ' / '.join(ex('UPConsole STATUS')[1].strip().splitlines()[:3]))
-ami.put(binp, 'RAM:BMB')
 say('scrmode', ex('Version graphics.library')[1].strip())
 box = open_window('BlinkTest')
 say('window', box, 'active', ami.window('BlinkTest')['active'])
@@ -78,10 +92,6 @@ def frames(n, dt):
     for _ in range(n): f.append(grab()); time.sleep(dt)
     return f
 def bmb(args): rc, o = ex('RAM:BMB ' + args); return rc, o.strip()
-results = {}
-def verdict(name, ok, detail):
-    results[name] = ok; say('[%s] %s: %s' % ('PASS' if ok else 'FAIL', name, detail))
-
 g0 = grab()                                         # the stock cursor, steady
 say('start', bmb('ON=20 OFF=5000'))
 time.sleep(1.5); ref = grab()                      # our cursor hidden (1 tick on per 5 s)
@@ -118,8 +128,7 @@ verdict('quit restores stock cursor', d is not None and all(q is None for q in q
 def capture(name):
     import pathlib, re
     os.makedirs(SHOTS, exist_ok=True)
-    cfg = pathlib.Path('/Users/spot/Code/UP-Term/vtcon/build/rig16')
-    pid = subprocess.run(['pgrep', '-f', 'fs-uae.*build/rig16/'], capture_output=True, text=True).stdout.split()[0]
+    pid = subprocess.run(['pgrep', '-f', '[f]s-uae.*build/rig%s/' % RIGN], capture_output=True, text=True).stdout.split()[0]
     sw = os.path.join(SHOTS, 'w.swift')
     open(sw, 'w').write(__import__('emuwin').SWIFT_WINDOWS)
     wins = [l.split() for l in subprocess.run(['swift', sw], capture_output=True, text=True).stdout.splitlines()]
@@ -162,4 +171,4 @@ say('ALL PASS' if all(results.values()) else 'SOME FAIL', sum(results.values()),
 # leave the rig up for the owner's eye check: a fresh shell with the tool running
 box = open_window('AmigaShell', 560, 160)
 ami.req(0x08, bytes([4]) + b'RAM:BMB JUMP RAINBOW\n'); time.sleep(2)
-say('eye check: AmigaShell window open, RAM:BMB JUMP RAINBOW typed, rig 16 left running')
+say('eye check: AmigaShell window open, RAM:BMB JUMP RAINBOW typed, rig %s left running' % RIGN)
