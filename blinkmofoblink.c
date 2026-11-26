@@ -80,6 +80,7 @@ static struct IOStdReq *bgreq;
 static volatile LONG inPatch;
 static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 2, 0, 4, 30 };
 static UBYTE isChild;
+static struct Device *libCon;         /* the device our own OpenDevice gave: CloseDevice needs it back */
 /* rainbow state: one screen, one pen, one cursor at a time */
 static struct Screen *rbScr;
 static WORD rbPen = -1, rbShift, rbCount, rbY0 = -1, rbY1, rbBc3;
@@ -457,14 +458,18 @@ static APTR vec(struct Device *d, LONG off) { return *(APTR *)((UBYTE *)d + off 
    with the handler's console IORequest in id_InUse; ACTION_UNDISK_INFO lets the window close again.
    shortcut: a process whose pr_ConsoleTask port is dead would hang the DoPkt, and an AUTO console that never
    opened may open; upgrade to a unit list walk if either is seen */
-static void learn(struct Device *con)
+/* Returns the device to patch. A second device with the name console.device can exist: on rig 16 OpenDevice
+   gave 1010C2C8 and the Shell window used 1000C970, so the patch on our own open saw no write at all
+   (2026-11-26). The device that a real console window uses is the one that counts; ours is the fallback. */
+static struct Device *learn(struct Device *con)
 {
+    struct Device *real = NULL;
     struct MsgPort *ports[MAXUNITS];
     struct List *lists[2];
     struct InfoData *id = AllocMem(sizeof(*id), MEMF_PUBLIC | MEMF_CLEAR);   /* AllocMem: aligned for the BPTR */
     struct Node *n;
     WORD cnt = 0, i, k;
-    if (!id) return;
+    if (!id) return con;
     lists[0] = &SysBase->TaskReady; lists[1] = &SysBase->TaskWait;
     Forbid();
     for (k = 0; k < 2; k++)
@@ -480,15 +485,21 @@ static void learn(struct Device *con)
         if (!DoPkt(ports[i], ACTION_DISK_INFO, MKBADDR(id), 0, 0, 0, 0)) continue;
         io = (struct IOStdReq *)id->id_InUse;
         /* another handler type answers with its own data here: only a real console.device request counts */
-        if (io && !((ULONG)io & 1) && TypeOfMem(io) && io->io_Device == con && io->io_Unit
+        if (io && !((ULONG)io & 1) && TypeOfMem(io) && io->io_Device && TypeOfMem(io->io_Device) && io->io_Unit
             && io->io_Unit != (struct Unit *)-1 && ((struct ConUnit *)io->io_Unit)->cu_Window) {
-            ObtainSemaphore(&sem);
-            find(io->io_Unit, 1);
-            ReleaseSemaphore(&sem);
+            UBYTE *a = io->io_Device->dd_Library.lib_Node.ln_Name, *b = con->dd_Library.lib_Node.ln_Name;
+            while (a && *a && *a == *b) a++, b++;
+            if (a && *a == *b && (!real || real == io->io_Device)) {
+                real = io->io_Device;
+                ObtainSemaphore(&sem);
+                find(io->io_Unit, 1);
+                ReleaseSemaphore(&sem);
+            }
         }
         DoPkt(ports[i], ACTION_UNDISK_INFO, 0, 0, 0, 0, 0);
     }
     FreeMem(id, sizeof(*id));
+    return real ? real : con;
 }
 
 static void run(void)
@@ -507,7 +518,7 @@ static void run(void)
     bp = AllocMem(sizeof(*bp), MEMF_PUBLIC | MEMF_CLEAR);
     if (!GfxBase || !IntuitionBase || !bgreq || !bp
         || OpenDevice("console.device", (ULONG)-1, (struct IORequest *)bgreq, 0)) goto out;
-    con = bgreq->io_Device;
+    con = libCon = bgreq->io_Device;
     libUnit = bgreq->io_Unit;
 
     InitSemaphore(&sem);
@@ -519,12 +530,13 @@ static void run(void)
     bp->mp.mp_MsgList.lh_TailPred = (struct Node *)&bp->mp.mp_MsgList.lh_Head;
     bp->cfg = cfg;
 
+    con = learn(con);
+    bgreq->io_Device = con;   /* our writes go to the device the windows use */
     Forbid();
     oldBeginIO = (BeginIOFn)SetFunction((struct Library *)con, DEV_BEGINIO, (APTR)newBeginIO);
     oldClose = (CloseFn)SetFunction((struct Library *)con, LIB_CLOSE, (APTR)newClose);
     AddPort(&bp->mp);
     Permit();
-    learn(con);
 
     while (!(SetSignal(0, 0) & SIGBREAKF_CTRL_C)) {
         struct Window *act;
@@ -588,7 +600,7 @@ static void run(void)
     while (inPatch) Delay(5);
     Delay(50);
     bgreq->io_Unit = libUnit;
-    CloseDevice((struct IORequest *)bgreq);
+    (bgreq->io_Device = libCon, CloseDevice((struct IORequest *)bgreq));
 out:
     if (bp) FreeMem(bp, sizeof(*bp));
     if (bgreq) DeleteIORequest((struct IORequest *)bgreq);
