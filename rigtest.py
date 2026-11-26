@@ -28,6 +28,8 @@ while 'wasabid' not in rig('status').stdout:
     if time.time() - t0 > 7200: say('[ERROR] rig never up'); sys.exit(1)
     time.sleep(15)
 import ami
+# typed lines end in \r: the ROM console takes a typed \n (Ctrl-J) as a line feed that does not send the line, so the
+# shell never ran it (rig 16 eye check 2026-11-26: command on screen, cursor one line below, tool not started)
 def ex(cmd, secs=20):
     b = ami.req(0x02, struct.pack('>H', secs) + cmd.encode('latin-1'))
     return struct.unpack('>I', b[:4])[0], b[4:].decode('latin-1')
@@ -61,7 +63,7 @@ for t in ('BlinkTest', 'BlinkTest2', 'AmigaShell'):
         w = ami.window(t)
         if not w: break
         ami.raise_window(t); time.sleep(1); b = w['box']; ami.click_px(b[0] + b[2] // 2, b[1] + b[3] // 2); time.sleep(1)
-        ami.req(0x08, bytes([4]) + b'EndShell\n'); time.sleep(2)
+        ami.req(0x08, bytes([4]) + b'EndShell\r'); time.sleep(2)
 results = {}
 def verdict(name, ok, detail):
     results[name] = ok; say('[%s] %s: %s' % ('PASS' if ok else 'FAIL', name, detail))
@@ -74,7 +76,7 @@ rc, o = ex('RAM:BMB'); time.sleep(2)
 rcq, oq = ex('RAM:BMB QUIT')
 verdict('refuses UP-Term console', rc == 5 and 'needs the stock ROM console.device' in o and rcq == 5 and 'not running' in oq,
         'rc %d %r; then QUIT rc %d %r' % (rc, o.strip(), rcq, oq.strip()))
-ami.req(0x08, bytes([4]) + b'EndShell\n'); time.sleep(2)
+ami.req(0x08, bytes([4]) + b'EndShell\r'); time.sleep(2)
 ex('UPConsole CON OFF'); ex('UPConsole DEVICE OFF')
 say('console', ' / '.join(ex('UPConsole STATUS')[1].strip().splitlines()[:3]))
 say('scrmode', ex('Version graphics.library')[1].strip())
@@ -119,7 +121,7 @@ verdict('jump+blink', bs.count(None) > 0 and len(ys) >= 2, 'off frames %d, top y
 # typed text and output while jumping, then compare with the stock console's own drawing
 bmb('ON=1000 OFF=20 JUMP HEIGHT=6 HOP=300'); time.sleep(0.5)   # short ON: output holds the cursor on for one ON period
 for i in range(3):
-    req = ami.req(0x08, bytes([4]) + b'echo ABCDEFGHIJ0123456789\n'); time.sleep(1.0)
+    req = ami.req(0x08, bytes([4]) + b'echo ABCDEFGHIJ0123456789\r'); time.sleep(1.0)
 bmb('ON=20 OFF=5000 NOJUMP'); time.sleep(6.5); a = grab()   # the hold ran out (the tool's ticks run slower than the clock: 5 s took over 6.5 s)
 rc, o = bmb('QUIT'); time.sleep(2); b = grab()
 d = bbox(a, b)
@@ -157,7 +159,9 @@ time.sleep(1.5); r1 = saturated(capture('rb1')); time.sleep(0.5); r2 = saturated
 c1 = set().union(*[v for y, v in r1.items() if y not in base]) if r1 else set()
 c2 = set().union(*[v for y, v in r2.items() if y not in base]) if r2 else set()
 rowcols = [sorted(v)[0] for y, v in sorted(r1.items()) if y not in base]
-verdict('rainbow distinct per line', len(c1) >= 6, '%d colours, rows sample %s' % (len(c1), rowcols[:16]))
+# 4, not 6: the same 8-line rainbow counted 5 to 9 colours over 8 captures (saturation filter and the host's colour
+# conversion drop hues; a hop squashes the block to 6 lines); one solid colour would count 1
+verdict('rainbow distinct per line', len(c1) >= 4, '%d colours, rows sample %s' % (len(c1), rowcols[:16]))
 verdict('rainbow 24-bit', any(fine(c) for c in c1), 'fine-nibble colours %s' % sorted(c for c in c1 if fine(c))[:6])
 verdict('rainbow scrolls', c1 != c2 and bool(c2), 'colours t0 %d, t1 %d, same %s' % (len(c1), len(c2), c1 == c2))
 bmb('JUMP HEIGHT=4 HOP=600'); time.sleep(1)
@@ -174,5 +178,5 @@ subprocess.run(['rm', '-rf', SHOTS])
 say('ALL PASS' if all(results.values()) else 'SOME FAIL', sum(results.values()), '/', len(results))
 # leave the rig up for the owner's eye check: a fresh shell with the tool running
 box = open_window('AmigaShell', 560, 160)
-ami.req(0x08, bytes([4]) + b'RAM:BMB JUMP RAINBOW\n'); time.sleep(2)
+ami.req(0x08, bytes([4]) + b'RAM:BMB JUMP RAINBOW\r'); time.sleep(2)
 say('eye check: AmigaShell window open, RAM:BMB JUMP RAINBOW typed, rig %s left running' % RIGN)
