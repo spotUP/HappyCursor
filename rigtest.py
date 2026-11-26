@@ -47,6 +47,17 @@ if os.environ.get('SKIP_AGA') != '1':
     r = rig('aga'); say('rig aga rc', r.returncode, r.stdout.strip().splitlines()[-1:] if r.stdout else '')
     while 'wasabid' not in rig('status').stdout: time.sleep(10)
     time.sleep(10)
+# the rig boots with UP-Term's own CON: handler and console.device; this tool is for the ROM's. A copy left running
+# and shells left open by an earlier run would keep the UP-Term device in play (the tool patches the first it finds)
+ex('RAM:BMB QUIT'); time.sleep(2)
+for t in ('BlinkTest', 'BlinkTest2', 'AmigaShell'):
+    for _ in range(3):
+        w = ami.window(t)
+        if not w: break
+        ami.raise_window(t); time.sleep(1); b = w['box']; ami.click_px(b[0] + b[2] // 2, b[1] + b[3] // 2); time.sleep(1)
+        ami.req(0x08, bytes([4]) + b'EndShell\n'); time.sleep(2)
+ex('UPConsole CON OFF'); ex('UPConsole DEVICE OFF')
+say('console', ' / '.join(ex('UPConsole STATUS')[1].strip().splitlines()[:3]))
 ami.put(binp, 'RAM:BMB')
 say('scrmode', ex('Version graphics.library')[1].strip())
 box = open_window('BlinkTest')
@@ -71,11 +82,15 @@ results = {}
 def verdict(name, ok, detail):
     results[name] = ok; say('[%s] %s: %s' % ('PASS' if ok else 'FAIL', name, detail))
 
+g0 = grab()                                         # the stock cursor, steady
 say('start', bmb('ON=20 OFF=5000'))
 time.sleep(1.5); ref = grab()                      # our cursor hidden (1 tick on per 5 s)
 for st, chk in (('BLOCK', lambda b: b[2] >= 6 and b[3] >= 6), ('LINE', lambda b: b[2] == 2), ('UNDERLINE', lambda b: b[3] == 2)):
     bmb('STYLE=%s RATE=500 NOJUMP' % st); time.sleep(1)
-    bs = [bbox(ref, f) for f in frames(12, 0.12)]
+    fs = frames(12, 0.12); bs = [bbox(ref, f) for f in fs]
+    if st == 'BLOCK':   # our default block is the stock cursor: same cell, same colour
+        verdict('block matches stock cursor', bbox(ref, g0) is not None and any(f == g0 for f in fs),
+                'stock cell %s, ours %s, frames equal to stock %d' % (bbox(ref, g0), sorted(set(b for b in bs if b)), sum(f == g0 for f in fs)))
     on = [b for b in bs if b]; off = len(bs) - len(on)
     verdict('blink ' + st, bool(on) and off > 0 and all(chk(b) for b in on), 'on %d off %d boxes %s' % (len(on), off, sorted(set(on))))
     bmb('ON=5000 OFF=20 JUMP HEIGHT=4 HOP=600'); time.sleep(1)
@@ -88,10 +103,10 @@ ys = set(b[1] for b in bs if b)
 verdict('jump+blink', bs.count(None) > 0 and len(ys) >= 2, 'off frames %d, top ys %s' % (bs.count(None), sorted(ys)))
 
 # typed text and output while jumping, then compare with the stock console's own drawing
-bmb('ON=5000 OFF=20 JUMP HEIGHT=6 HOP=300'); time.sleep(0.5)
+bmb('ON=1000 OFF=20 JUMP HEIGHT=6 HOP=300'); time.sleep(0.5)   # short ON: output holds the cursor on for one ON period
 for i in range(3):
     req = ami.req(0x08, bytes([4]) + b'echo ABCDEFGHIJ0123456789\n'); time.sleep(1.0)
-bmb('ON=20 OFF=5000 NOJUMP'); time.sleep(1.5); a = grab()
+bmb('ON=20 OFF=5000 NOJUMP'); time.sleep(6.5); a = grab()   # the hold ran out (the tool's ticks run slower than the clock: 5 s took over 6.5 s)
 rc, o = bmb('QUIT'); time.sleep(2); b = grab()
 d = bbox(a, b)
 verdict('text intact', d is not None and d[3] <= 10, 'only diff after QUIT (stock cursor cell): %s' % (d,))
@@ -108,7 +123,7 @@ def capture(name):
     sw = os.path.join(SHOTS, 'w.swift')
     open(sw, 'w').write(__import__('emuwin').SWIFT_WINDOWS)
     wins = [l.split() for l in subprocess.run(['swift', sw], capture_output=True, text=True).stdout.splitlines()]
-    big = [x for x in wins if len(x) == 4 and x[1] == pid and int(x[2]) > 600]
+    big = [x for x in wins if len(x) == 4 and x[1] == pid and int(x[2]) > 600 and int(x[3]) > 400]   # not the 1800x43 menu-bar strips
     p = os.path.join(SHOTS, name + '.png')
     subprocess.run(['screencapture', '-x', '-o', '-l' + big[0][0], p], check=True)
     from PIL import Image
