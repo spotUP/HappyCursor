@@ -34,7 +34,7 @@ normal cursor back. It can also be started from Workbench (defaults only).
 | `BARS=SCROLL\|JUMP` | RAINBOW copper bars. `SCROLL`: the bars glide up and down through the cursor in a smooth eased ping-pong loop. `JUMP`: the bars ride up and down with the hopping cursor while their colours roll on. | `SCROLL` |
 | `JUMP` | The cursor hops like a happy little cursor: up on an arc, a small squash on landing. A hopping cursor does not blink. | off |
 | `NOJUMP` | Stop the hopping. | |
-| `TYPING=JUMP\|STILL` | `JUMP`: the cursor keeps hopping while you type. `STILL`: it rests on the ground while you type or output arrives. | `JUMP` |
+| `TYPING=JUMP\|STILL` | `JUMP`: the cursor keeps hopping while you type. `STILL`: it rests on the ground while you type or output arrives, and hops again on the next frame after the last key. | `JUMP` |
 | `HEIGHT=<px>` | How high it hops. With RAINBOW the rainbow is this much taller than the cell. | 16 |
 | `HOP=<ms>` | Time for one hop, take-off to take-off (at least 80). | 400 |
 | `LEAD=<px>` | RAINBOW fine tuning: how far left of the cursor the copper starts, in low resolution pixels. Change it only if the rainbow sits beside the cursor. | 11 |

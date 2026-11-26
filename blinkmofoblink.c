@@ -68,6 +68,7 @@ struct Rec {
     UBYTE appOn;                     /* the program wants a cursor */
     UBYTE conShown;                  /* the console's own cursor is visible */
     UBYTE drawn, rb;                 /* our cursor is on screen; drawn in the rainbow pen */
+    UBYTE typed;                     /* a write came since the last frame (TYPING=STILL) */
     WORD param, hold;
     WORD x0, y0, x1, y1, winW, winH, pen;   /* pen -1: complement */
     struct BitMap *save;             /* the pixels under our cursor, put back by erase() */
@@ -230,7 +231,7 @@ static struct Rec *find(struct Unit *u, int add)
         if (!r->unit && !fr) fr = r;
     }
     if (!add || !fr) return NULL;
-    fr->unit = u; fr->pstate = 0; fr->appOn = 1; fr->conShown = 1; fr->drawn = 0; fr->hold = 0;
+    fr->unit = u; fr->pstate = 0; fr->appOn = 1; fr->conShown = 1; fr->drawn = 0; fr->hold = 0; fr->typed = 0;
     return fr;
 }
 
@@ -294,7 +295,7 @@ static void newBeginIO(__reg("a1") struct IORequest *io, __reg("a6") struct Devi
         ObtainSemaphore(&sem);
         if (s != bgreq) {
             struct Rec *r = find(io->io_Unit, 1);
-            if (r) { erase(r); scan(r, (UBYTE *)s->io_Data, (LONG)s->io_Length); r->hold = cfg.on; }
+            if (r) { erase(r); scan(r, (UBYTE *)s->io_Data, (LONG)s->io_Length); r->hold = cfg.on; r->typed = 1; if (cfg.still) jt = 0; }   /* STILL: next hop starts from the ground */
         }
         oldBeginIO(io, dev);
         ReleaseSemaphore(&sem);
@@ -522,7 +523,7 @@ static void draw(struct Rec *r, int active)
     x0 = x; y0 = y; x1 = x + cu->cu_XRSize - 1; y1 = y + cu->cu_YRSize - 1;
     if (cfg.style == LINE && wd < cu->cu_XRSize) x1 = x + wd - 1;
     if (cfg.style == UNDERLINE && wd < cu->cu_YRSize) y0 = y1 - wd + 1;
-    if (cfg.jump && active && (!cfg.still || r->hold <= 0)) hopShape(&lift, &sq);   /* TYPING=STILL: typing keeps it on the ground */
+    if (cfg.jump && active && (!cfg.still || !r->typed)) hopShape(&lift, &sq);   /* TYPING=STILL: ground only on a frame with a write; hops again the next frame */
     if (cfg.rainbow && active && (pen = rbAcquire(w->WScreen, cu->cu_BgPen)) >= 0) {
         /* the band is the cursor's whole travel; its bars scroll up and down in it (BARS=SCROLL) or ride with the hop (BARS=JUMP) */
         struct ViewPort *vp = &w->WScreen->ViewPort;
@@ -727,6 +728,7 @@ static void run(void)
                     conWrite(r, "BlinkMofoBlink: RAINBOW needs a native chipset screen, plain blink\n", -1);
                 }
             } else if (!want && r->drawn) erase(r);
+            r->typed = 0;
         }
         ReleaseSemaphore(&sem);
     }
