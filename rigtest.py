@@ -164,7 +164,10 @@ verdict('rainbow distinct per line', len(c1) >= 4, '%d colours, rows sample %s' 
 # the backdrop is drawn in the same pen as the cursor: the copper colour must not leave the cursor columns
 # (one text cell is 32 host pixels; the copper window is 2 cells, the cursor 1)
 verdict('rainbow confined to cursor', bool(x1) and max(x1) - min(x1) < 72, 'saturated host x %s..%s on %d rows' % (min(x1, default=None), max(x1, default=None), len([y for y in r1 if y not in base])))
-verdict('rainbow scrolls', c1 != c2 and bool(c2), 'colours t0 %d, t1 %d, same %s' % (len(c1), len(c2), c1 == c2))
+# per row, not as a set: BARS=SCROLL moves a whole wheel turn by whole lines, so the set of colours can stay the same
+m1 = {y: v for y, v in r1.items() if y not in base}; m2 = {y: v for y, v in r2.items() if y not in base}
+moved = sum(1 for y in m1 if y in m2 and m1[y] != m2[y])
+verdict('rainbow scrolls', moved > 0 and bool(c2), 'rows changed %d of %d, colours t0 %d, t1 %d' % (moved, len(m1), len(c1), len(c2)))
 bmb('JUMP HEIGHT=4 HOP=600'); time.sleep(1)
 tops = set()
 for i in range(6):
