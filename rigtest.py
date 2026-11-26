@@ -135,11 +135,14 @@ verdict('quit restores stock cursor', d is not None and all(q is None for q in q
 def cell_pairs(a, b, c):
     x0, y0, w, h = c
     return [(b[y][x * 3:x * 3 + 3], a[y][x * 3:x * 3 + 3]) for y in range(y0, y0 + h) for x in range(x0, x0 + w)]
-bmb('ON=9000 OFF=20 NOJUMP STYLE=BLOCK'); time.sleep(1)
+# type with a short ON: every console write holds the cursor on for one ON period (r->hold = cfg.on), so typing under
+# ON=9000 kept it on through the "off" grab and both grabs matched (rig 13, 2026-11-26: 'cell None'). Off first, then on
+bmb('ON=20 OFF=9000 NOJUMP STYLE=BLOCK'); time.sleep(1)
 ami.req(0x08, bytes([4]) + b'XXXXXXXX')
 for _ in range(4): ami.key(0x4F)                  # cursor left: the cursor now sits on an X
-time.sleep(1); a = grab()
-bmb('ON=20 OFF=9000'); time.sleep(1.5); b = grab()
+time.sleep(1.5); b = grab()
+bmb('ON=9000 OFF=20'); time.sleep(1); a = grab()
+if a == b: time.sleep(1.5); a = grab()            # the blink clock was at the end of its old 9 s cycle: it wraps to on
 c = bbox(a, b)
 if c:
     pairs = cell_pairs(a, b, c)
@@ -181,16 +184,28 @@ def capture(name):
     open(sw, 'w').write(__import__('emuwin').SWIFT_WINDOWS)
     wins = [l.split() for l in subprocess.run(['swift', sw], capture_output=True, text=True).stdout.splitlines()]
     big = [x for x in wins if len(x) == 4 and x[1] == pid and int(x[2]) > 600 and int(x[3]) > 400]   # not the 1800x43 menu-bar strips
-    p = os.path.join(SHOTS, name + '.png')
-    subprocess.run(['screencapture', '-x', '-o', '-l' + big[0][0], p], check=True)
-    from PIL import Image
-    return Image.open(p).convert('RGB')
+    # BMP, not PNG: no PIL on the rig hosts (rig 13, 2026-11-26: 'No module named PIL'), and an uncompressed 32-bit
+    # BMP needs no inflate or row filters, so reading a full-window capture stays quick in plain Python
+    p = os.path.join(SHOTS, name + '.bmp')
+    subprocess.run(['screencapture', '-x', '-o', '-t', 'bmp', '-l' + big[0][0], p], check=True)
+    return read_bmp(p)
+def read_bmp(p):
+    b = open(p, 'rb').read()
+    off, = struct.unpack('<I', b[10:14]); W, H = struct.unpack('<ii', b[18:26]); bpp, = struct.unpack('<H', b[28:30])
+    comp, = struct.unpack('<I', b[30:34]); step = bpp // 8; stride = (W * step + 3) & ~3
+    # channel byte from the BI_BITFIELDS masks (screencapture writes 32-bit, compression 3); plain BI_RGB is B, G, R
+    masks = struct.unpack('<III', b[54:66]) if comp == 3 else (0xFF0000, 0xFF00, 0xFF)
+    ch = [(m & -m).bit_length() // 8 for m in masks]
+    rows = [b[off + y * stride:off + (y + 1) * stride] for y in range(abs(H))]
+    if H > 0: rows.reverse()   # bottom-up file: make row 0 the top
+    return W, abs(H), step, ch, rows
 def saturated(im):
     rows = {}; saturated.xs = {}   # xs: row -> every x that is saturated (for the confinement check)
-    W, H = im.size; px = im.load()
+    W, H, step, (ri, gi, bi), lines = im
     for y in range(H):
+        ln = lines[y]
         for x in range(W):
-            r, g, b = px[x, y]
+            o = x * step; r, g, b = ln[o + ri], ln[o + gi], ln[o + bi]
             if max(r, g, b) - min(r, g, b) > 140 and max(r, g, b) > 200: rows.setdefault(y, set()).add((r, g, b)); saturated.xs.setdefault(y, []).append(x)
     return rows
 box = open_window('HappyTest2')
