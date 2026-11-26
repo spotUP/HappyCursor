@@ -8,7 +8,7 @@ Kickstart 3.1+ (V40), plain 68000, no third-party libraries. One small binary: `
     BlinkMofoBlink [RATE=<ms>] [ON=<ms>] [OFF=<ms>] [COLOR=<pen>|#RRGGBB|NONE]
                    [STYLE=BLOCK|LINE|UNDERLINE] [WIDTH=<px>]
                    [RAINBOW] [NORAINBOW] [SPEED=<ticks>]
-                   [JUMP] [NOJUMP] [HEIGHT=<px>] [HOP=<ms>] [QUIT]
+                   [JUMP] [NOJUMP] [HEIGHT=<px>] [HOP=<ms>] [LEAD=<px>] [QUIT]
 
 The first run starts a background process and returns. Running it again with
 arguments changes the running copy (through its public port `BlinkMofoBlink`);
@@ -29,15 +29,18 @@ normal cursor back. It can also be started from Workbench (defaults only).
 | `WIDTH=<px>` | Bar size for LINE and UNDERLINE. | 2 |
 | `RAINBOW` | Scroll a copper rainbow through the cursor (native chipset only). | off |
 | `NORAINBOW` | Switch the rainbow off again. | |
-| `SPEED=<ticks>` | Rainbow scroll step, in 1/50 s ticks (1 = fastest). | 2 |
-| `JUMP` | The cursor hops like a happy little cursor: up on an arc, a small squash on landing. | off |
+| `SPEED=<ticks>` | Rainbow scroll step, in 1/50 s ticks (1 = fastest). | 1 |
+| `JUMP` | The cursor hops like a happy little cursor: up on an arc, a small squash on landing. A hopping cursor does not blink. | off |
 | `NOJUMP` | Stop the hopping. | |
-| `HEIGHT=<px>` | How high it hops. | 4 |
-| `HOP=<ms>` | Time for one hop, take-off to take-off (at least 80). | 600 |
+| `HEIGHT=<px>` | How high it hops. With RAINBOW the rainbow is this much taller than the cell. | 16 |
+| `HOP=<ms>` | Time for one hop, take-off to take-off (at least 80). | 400 |
+| `LEAD=<px>` | RAINBOW fine tuning: how far left of the cursor the copper starts, in low resolution pixels. Change it only if the rainbow sits beside the cursor. | LEADDEFAULT |
 | `QUIT` | Stop the running copy. | |
 
-Times are rounded down to 20 ms steps. Only the active window blinks; inactive
-windows show a steady cursor. While you type or output arrives, the cursor
+Times are rounded down to 20 ms steps. The program runs one step per video
+frame (50 per second on PAL) and counts real frames, so the times hold when the
+machine is busy. Only the active window blinks; inactive
+windows show a steady cursor. With JUMP the cursor stays drawn and only hops. While you type or output arrives, the cursor
 stays on for one ON period, so it does not flicker during typing.
 
 Examples:
@@ -45,8 +48,8 @@ Examples:
     BlinkMofoBlink RATE=400
     BlinkMofoBlink STYLE=UNDERLINE WIDTH=2 COLOR=#FF8800
     BlinkMofoBlink ON=700 OFF=300
-    BlinkMofoBlink RAINBOW SPEED=1
-    BlinkMofoBlink JUMP HEIGHT=5 HOP=500 RAINBOW
+    BlinkMofoBlink RAINBOW SPEED=2
+    BlinkMofoBlink JUMP HEIGHT=4 HOP=600 RAINBOW
     BlinkMofoBlink QUIT
 
 ## How it works, and why this approach
@@ -71,25 +74,35 @@ The patch also follows the program's own cursor requests (`CSI SP p`,
 `CSI 0 SP p`, `ESC c`). A program that hides the cursor keeps it hidden. On
 `QUIT` the console cursor comes back wherever the program wants one.
 
-RAINBOW: the program takes one exclusive pen (`ObtainPen`, highest free of pens
-1-31) on the window's screen and draws the cursor in that pen. A user copper
-list (`UCopIns` on the screen's ViewPort) has one `CWAIT` per scanline of the
-cursor cell and a `CMOVE` of a rainbow colour into that pen's `COLORxx`
-register. On every SPEED step the list is rebuilt with the colours shifted and
-installed with `RethinkDisplay`. When the cursor row or window moves, the waits
-move with it. On AGA (`GfxBase->ChipRevBits0` has `GFXB_AA_ALICE`) each line gets a
-24-bit colour: the high nibbles with `BPLCON3` LOCT=0, then the low nibbles with
-LOCT=1; the screen's other `BPLCON3` bits are kept and the register is restored
-after the last line. The wheel has 192 positions; the scroll moves 2 per step on
-AGA and 6 on OCS/ECS (12-bit), so the AGA rainbow scrolls 3 times smoother.
+RAINBOW: the program draws the cursor in one pen and a user copper list
+(`UCopIns` on the screen's ViewPort) changes that pen's `COLORxx` register on
+every scanline of the rainbow band. The band is the whole travel of the cursor:
+the character cell plus HEIGHT lines above it with JUMP (24 lines with the
+defaults), the cell alone without JUMP. One full turn of the colour wheel runs
+from the top of the band to the bottom. On every SPEED step the list is rebuilt
+with the colours shifted (4 of 192 wheel positions) and installed with
+`RethinkDisplay`. When the cursor or the window moves, the list moves with it.
 
-JUMP: on every 40 ms step the cursor rectangle is lifted by a parabolic arc
+The pen: an exclusive pen (`ObtainPen`, highest free of pens 1-31) if the
+screen has a free one. Then nothing else uses the pen, each line gets one
+`CWAIT` and the colour holds for the whole line; on AGA (`GFXB_AA_ALICE`) it is
+24-bit (high nibbles with `BPLCON3` LOCT=0, low nibbles with LOCT=1). A full
+16-colour screen has no free pen; there the cursor uses the screen's own pen
+(15 XOR background), which the backdrop or other windows can use too. In that
+case the copper confines the colour to the cursor columns: each line waits for
+the beam just left of the cursor (LEAD), sets the rainbow colour and with the
+next instruction writes the stock colour back. A copper instruction takes 8 low
+resolution pixels (2 hires text cells), so the rainbow window is 2 cells wide
+and the colour is 12-bit (a 24-bit pair would end after the cursor). On AGA the
+low nibbles of the stock colour follow 3 instructions later.
+
+JUMP: on every 20 ms step the cursor rectangle is lifted by a parabolic arc
 (3/4 of the hop in the air) and, just after landing, drawn a quarter flatter and
 one pixel wider on each side. A moved cursor is erased (the same COMPLEMENT fill)
 and drawn again, so drawing above the cell is as reversible as drawing in it, and
-it is still erased before every console write. It works with every STYLE, with
-the blink (it hops while visible) and with RAINBOW (the copper waits follow the
-drawn position). While you type it stays on the ground; inactive windows do not
+it is still erased before every console write. It works with every STYLE and with RAINBOW (the cursor hops through the
+rainbow band). A hopping cursor does not blink: ON, OFF and RATE apply only
+without JUMP. While you type it stays on the ground; inactive windows do not
 hop.
 
 ## Limits
@@ -105,10 +118,17 @@ hop.
   - Native chipset screens only (OCS/ECS/AGA planar). On RTG (Picasso96,
     CyberGraphX) the cursor falls back to a plain blink and the program writes
     one message to the shell.
-  - Colours are 12-bit on OCS/ECS, 24-bit on AGA.
-  - The rainbow pen must not be used anywhere else on those scanlines. The pen
-    is taken exclusively, so normal programs do not get it, but programs that
-    draw with fixed pen numbers can still show the rainbow there.
+  - Colours are 12-bit on OCS/ECS, 24-bit on AGA with an exclusive pen, 12-bit
+    with the shared pen.
+  - Shared pen (16-colour screen with no free pen): pixels in that pen within
+    about 2 text cells left and 1 right of the cursor on the band lines show the
+    rainbow too. On AGA, pixels in that pen up to about 5 cells right of the
+    cursor show the stock colour rounded to 12 bits. The landing squash can
+    put its 1 pixel widening outside the rainbow window.
+  - LEAD is measured on FS-UAE. On real hardware or other emulators the
+    rainbow can sit one copper step off; correct it with `LEAD=<px>`.
+  - Exclusive pen: programs that draw with fixed pen numbers can still show
+    the rainbow on the band lines.
   - One rainbow cursor at a time: the active window. Other windows show a plain
     cursor.
   - The copper list is removed and the pen released on `QUIT`, on `NORAINBOW`

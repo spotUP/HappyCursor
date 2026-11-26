@@ -116,7 +116,7 @@ for st, chk in (('BLOCK', lambda b: b[2] >= 6 and b[3] >= 6), ('LINE', lambda b:
 bmb('STYLE=BLOCK RATE=300 JUMP'); time.sleep(1)
 bs = [bbox(ref, f) for f in frames(24, 0.05)]
 ys = set(b[1] for b in bs if b)
-verdict('jump+blink', bs.count(None) > 0 and len(ys) >= 2, 'off frames %d, top ys %s' % (bs.count(None), sorted(ys)))
+verdict('jump does not blink', bs.count(None) == 0 and len(ys) >= 2, 'off frames %d of %d, top ys %s' % (bs.count(None), len(bs), sorted(ys)))
 
 # typed text and output while jumping, then compare with the stock console's own drawing
 bmb('ON=1000 OFF=20 JUMP HEIGHT=6 HOP=300'); time.sleep(0.5)   # short ON: output holds the cursor on for one ON period
@@ -144,25 +144,26 @@ def capture(name):
     from PIL import Image
     return Image.open(p).convert('RGB')
 def saturated(im):
-    rows = {}
+    rows = {}; saturated.xs = {}   # xs: row -> every x that is saturated (for the confinement check)
     W, H = im.size; px = im.load()
     for y in range(H):
         for x in range(W):
             r, g, b = px[x, y]
-            if max(r, g, b) - min(r, g, b) > 140 and max(r, g, b) > 200: rows.setdefault(y, set()).add((r, g, b))
+            if max(r, g, b) - min(r, g, b) > 140 and max(r, g, b) > 200: rows.setdefault(y, set()).add((r, g, b)); saturated.xs.setdefault(y, []).append(x)
     return rows
-def fine(c): return any((v >> 4) != (v & 15) for v in c)   # 12-bit colours repeat the nibble (0xAA); 24-bit do not
 box = open_window('BlinkTest2')
 base = saturated(capture('base'))
 say('rainbow start', bmb('RAINBOW ON=5000 OFF=20 STYLE=BLOCK SPEED=1'))
-time.sleep(1.5); r1 = saturated(capture('rb1')); time.sleep(0.5); r2 = saturated(capture('rb2'))
+time.sleep(1.5); r1 = saturated(capture('rb1')); x1 = [x for y, v in saturated.xs.items() if y not in base for x in v]; time.sleep(0.5); r2 = saturated(capture('rb2'))
 c1 = set().union(*[v for y, v in r1.items() if y not in base]) if r1 else set()
 c2 = set().union(*[v for y, v in r2.items() if y not in base]) if r2 else set()
 rowcols = [sorted(v)[0] for y, v in sorted(r1.items()) if y not in base]
 # 4, not 6: the same 8-line rainbow counted 5 to 9 colours over 8 captures (saturation filter and the host's colour
 # conversion drop hues; a hop squashes the block to 6 lines); one solid colour would count 1
 verdict('rainbow distinct per line', len(c1) >= 4, '%d colours, rows sample %s' % (len(c1), rowcols[:16]))
-verdict('rainbow 24-bit', any(fine(c) for c in c1), 'fine-nibble colours %s' % sorted(c for c in c1 if fine(c))[:6])
+# the backdrop is drawn in the same pen as the cursor: the copper colour must not leave the cursor columns
+# (one text cell is 32 host pixels; the copper window is 2 cells, the cursor 1)
+verdict('rainbow confined to cursor', bool(x1) and max(x1) - min(x1) < 72, 'saturated host x %s..%s on %d rows' % (min(x1, default=None), max(x1, default=None), len([y for y in r1 if y not in base])))
 verdict('rainbow scrolls', c1 != c2 and bool(c2), 'colours t0 %d, t1 %d, same %s' % (len(c1), len(c2), c1 == c2))
 bmb('JUMP HEIGHT=4 HOP=600'); time.sleep(1)
 tops = set()
