@@ -1,4 +1,4 @@
-/* BlinkMofoBlink ("Blink Mofo Blink") -- a blinking cursor for the stock console.device
+/* Happy Cursor -- a solid, blinking or hopping cursor for the stock console.device
  * (AmigaShell CON: windows), KS 3.1+ (V40), 68000, no startup code, no C library.
  *
  * One background process:
@@ -40,7 +40,7 @@
 #include <proto/graphics.h>
 #include <proto/intuition.h>
 
-#define PORTNAME "BlinkMofoBlink"
+#define PORTNAME "HappyCursor"
 #define MAXUNITS 32
 enum { BLOCK = 1, LINE, UNDERLINE };
 enum { BARS_SCROLL, BARS_JUMP };
@@ -60,7 +60,7 @@ struct Cfg {
     WORD bars;                /* RAINBOW bars: BARS_SCROLL ping-pong, BARS_JUMP ride with the hopping cursor */
     WORD still;               /* TYPING=STILL: no hop while typing or output arrives */
 };
-struct BlinkPort { struct MsgPort mp; struct Cfg cfg; };
+struct HappyPort { struct MsgPort mp; struct Cfg cfg; };
 
 struct Rec {
     struct Unit *unit;
@@ -78,7 +78,7 @@ typedef void (*BeginIOFn)(__reg("a1") struct IORequest *, __reg("a6") struct Dev
 typedef BPTR (*CloseFn)(__reg("a1") struct IORequest *, __reg("a6") struct Device *);
 
 static const char usage[] =
-    "BlinkMofoBlink RATE=<ms> ON=<ms> OFF=<ms> COLOR=<pen>|#RRGGBB|NONE\n"
+    "HappyCursor RATE=<ms> ON=<ms> OFF=<ms> COLOR=<pen>|#RRGGBB|NONE\n"
     "  STYLE=BLOCK|LINE|UNDERLINE WIDTH=<px> RAINBOW NORAINBOW SPEED=<ticks>\n"
     "  JUMP NOJUMP HEIGHT=<px> HOP=<ms> LEAD=<px> BARS=SCROLL|JUMP TYPING=JUMP|STILL QUIT\n";
 static struct SignalSemaphore sem;
@@ -128,8 +128,8 @@ LONG entry(void)
         struct RDArgs *rd = ReadArgs("RATE/K/N,ON/K/N,OFF/K/N,COLOR/K,STYLE/K,WIDTH/K/N,RAINBOW/S,NORAINBOW/S,SPEED/K/N,QUIT/S,"
                                      "JUMP/S,NOJUMP/S,HEIGHT/K/N,HOP/K/N,LEAD/K/N,BARS/K,TYPING/K", a, NULL);
         struct Cfg c = { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1 };   /* 0 / -2 / -1 / 0x7fff: not given */
-        struct BlinkPort *bp;
-        if (!rd) { PrintFault(IoErr(), "BlinkMofoBlink"); PutStr(usage); CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
+        struct HappyPort *bp;
+        if (!rd) { PrintFault(IoErr(), "HappyCursor"); PutStr(usage); CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
         if (a[0]) c.on = c.off = ms2t((LONG *)a[0]);
         if (a[1]) c.on = ms2t((LONG *)a[1]);
         if (a[2]) c.off = ms2t((LONG *)a[2]);
@@ -158,9 +158,9 @@ LONG entry(void)
             c.still = (s[0] | 32) == 's' ? 1 : (s[0] | 32) == 'j' ? 0 : -1;
             if (c.still < 0) rc = RETURN_ERROR;
         }
-        if (rc) { PutStr("BlinkMofoBlink: bad COLOR, STYLE, BARS or TYPING\n"); PutStr(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
+        if (rc) { PutStr("HappyCursor: bad COLOR, STYLE, BARS or TYPING\n"); PutStr(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
         Forbid();
-        bp = (struct BlinkPort *)FindPort(PORTNAME);
+        bp = (struct HappyPort *)FindPort(PORTNAME);
         if (bp && a[9]) Signal(bp->mp.mp_SigTask, SIGBREAKF_CTRL_C);
         else {
             struct Cfg *t = bp ? &bp->cfg : &cfg;   /* update the running one, or the one we start */
@@ -179,10 +179,10 @@ LONG entry(void)
             if (c.still >= 0) t->still = c.still;
         }
         Permit();
-        if (bp) PutStr(a[9] ? "BlinkMofoBlink: stopping\n" : "BlinkMofoBlink: running copy updated\n");
-        else if (a[9]) { PutStr("BlinkMofoBlink: not running\n"); rc = RETURN_WARN; }
+        if (bp) PutStr(a[9] ? "HappyCursor: stopping\n" : "HappyCursor: running copy updated\n");
+        else if (a[9]) { PutStr("HappyCursor: not running\n"); rc = RETURN_WARN; }
         else if (!romConsole()) {
-            PutStr("BlinkMofoBlink: needs the stock ROM console.device; UP-Term console is active, use its own cursor settings.\n");
+            PutStr("HappyCursor: needs the stock ROM console.device; UP-Term console is active, use its own cursor settings.\n");
             rc = RETURN_WARN;
         }
         else {
@@ -197,7 +197,7 @@ LONG entry(void)
             isChild = 1;
             /* the child owns the seglist from here; the shell must not unload it */
             if (CreateNewProc(tags)) cli->cli_Module = 0;
-            else { isChild = 0; PutStr("BlinkMofoBlink: cannot start\n"); rc = RETURN_FAIL; }
+            else { isChild = 0; PutStr("HappyCursor: cannot start\n"); rc = RETURN_FAIL; }
         }
         FreeArgs(rd);
     }
@@ -644,7 +644,7 @@ static LONG romConsole(void)
 static void run(void)
 {
     struct MsgPort *rp;
-    struct BlinkPort *bp;
+    struct HappyPort *bp;
     struct Device *con;
     struct Rec *r;
     struct Unit *libUnit;
@@ -725,7 +725,7 @@ static void run(void)
                 draw(r, active);
                 if (cfg.rainbow && active && !r->rb && !warned) {
                     warned = 1;   /* RTG or no free pen: plain blink; tell the shell once */
-                    conWrite(r, "BlinkMofoBlink: RAINBOW needs a native chipset screen, plain blink\n", -1);
+                    conWrite(r, "HappyCursor: RAINBOW needs a native chipset screen, plain blink\n", -1);
                 }
             } else if (!want && r->drawn) erase(r);
             r->typed = 0;
