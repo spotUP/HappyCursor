@@ -1,0 +1,14 @@
+# Changelog
+
+## v1.0 - 2026-11-27
+
+First release.
+
+- Blinking, hopping cursor for the stock AmigaShell in every console.device window (AmigaShell, CON:, RAW:), with blink times `RATE`, `ON`, `OFF`, shapes `STYLE` and `WIDTH`, and hop settings `JUMP`, `NOJUMP`, `HEIGHT`, `HOP`.
+- Cursor drawn in two pens, so text under the cursor stays readable; `PEN` option and redraw after console writes.
+- Text stays readable under the cursor on deep RTG screens (through cybergraphics.library when present).
+- Copper rainbow through the cursor (`RAINBOW`, `NORAINBOW`, `SPEED`, `BARS`, `LEAD`); takes a free pen from the screen and follows the console's character position; confined to the cursor.
+- Hop's lifted part drawn solid over the row above; a hopping cursor does not blink; `TYPING=JUMP|STILL`.
+- Changing the running copy through the public port `HappyCursor`; `QUIT` restores the normal cursor.
+- Patches the console.device a real window uses, refuses a console.device that is not the ROM's and UP-Term's own, and asks only CON handler processes for their console.
+- Renamed from BlinkMofoBlink to Happy Cursor; build with vbcc and NDK 3.2 headers.
