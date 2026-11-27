@@ -16,7 +16,7 @@ It works in every console.device window (AmigaShell, CON: and RAW:) and keeps th
 
 ## Requirements
 
-- Kickstart 3.0 (V39) or newer: the program opens dos.library, graphics.library and intuition.library at version 39.
+- Kickstart 3.1 or newer (tested on 3.1 and later).
 - Any 68000 or better: the binary is built for the plain 68000.
 - No third-party libraries. On RTG screens deeper than 8 bits it uses cybergraphics.library when it is installed (Picasso96 and CyberGraphX both provide it).
 - The stock ROM console.device. UP-Term's own console.device is refused.
@@ -103,4 +103,4 @@ The result is `HappyCursor`, a 68000 binary with no startup code and no C librar
 
 ## Licence
 
-No licence file is included in this repository yet, so no licence is granted until the owner adds one.
+MIT. See [LICENSE](LICENSE).
