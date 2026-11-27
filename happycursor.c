@@ -74,6 +74,7 @@ struct Rec {
     UBYTE typed;                     /* a write came since the last frame (TYPING=STILL) */
     WORD param, hold;
     WORD x0, y0, x1, y1, winW, winH, pen;
+    WORD cy;                         /* top of the cursor's own cell: a hop lifts y0 above it */
     WORD sw, sh, sd;                 /* size of save, tmp and pix */
     struct BitMap *save, *tmp;       /* the pixels under our cursor, put back by erase(); tmp: one row for ReadPixelArray8 */
     UBYTE *pix;                      /* the cell as pens */
@@ -285,7 +286,9 @@ static void dropSave(struct Rec *r)
    background's. The old COMPLEMENT fill flipped every plane, so on a 3, 4 or 8 plane screen text came out
    pen ^ (n - 1), a third colour unlike the cursor or the text (owner, 2026-11-26: "distorted colors when drawing
    over text"); a plain solid fill hid the text. Pens are read and written with Read/WritePixelArray8, which
-   work on planar and 8-bit RTG bitmaps alike. Returns 0 with nothing drawn when the bitmaps cannot be had. */
+   work on planar and 8-bit RTG bitmaps alike. Returns 0 with nothing drawn when the bitmaps cannot be had.
+   A hop lifts the cursor into the row above: there it is solid. Inverse video there turned that row's text into
+   holes in the cursor, so the text looked drawn in front of it (owner, rig 21, 2026-11-27). */
 static int fill(struct Rec *r)
 {
     struct ConUnit *cu = (struct ConUnit *)r->unit;
@@ -293,6 +296,7 @@ static int fill(struct Rec *r)
     struct RastPort rp = *w->RPort, srp, trp;   /* a copy: the console's pens and modes stay as they are */
     struct BitMap *sb = w->WScreen->RastPort.BitMap;
     WORD wd = r->x1 - r->x0 + 1, ht = r->y1 - r->y0 + 1, dep = (WORD)GetBitMapAttr(sb, BMA_DEPTH);
+    WORD solid = r->cy - r->y0;   /* rows of the cell above the cursor's own row */
     if (r->save && (r->sw < wd || r->sh < ht || r->sd != dep)) dropSave(r);
     if (!r->save) {
         WORD sw = wd < 32 ? 32 : (wd + 15) & ~15, sh = ht < 32 ? 32 : ht;
@@ -312,7 +316,8 @@ static int fill(struct Rec *r)
         UBYTE *p = r->pix;
         InitRastPort(&trp); trp.BitMap = r->tmp;
         ReadPixelArray8(&srp, 0, 0, wd - 1, ht - 1, p, &trp);
-        for (i = 0; i < n; i++, p++) *p = *p == bg ? (UBYTE)r->pen : (UBYTE)txt;
+        LONG top = (LONG)solid * ((wd + 15) & ~15);
+        for (i = 0; i < n; i++, p++) *p = *p == bg || i < top ? (UBYTE)r->pen : (UBYTE)txt;
         WritePixelArray8(&rp, r->x0, r->y0, r->x1, r->y1, r->pix, &trp);
     } else if (CyberGfxBase) {
         /* no pens to read back: a pixel nearer the background colour than the text colour is background. The cell
@@ -325,7 +330,7 @@ static int fill(struct Rec *r)
         for (y = 0; y < ht; y++)
             for (x = 0; x < wd; x++) {
                 v = cgxRead(CyberGfxBase, &srp, (UWORD)x, (UWORD)y) & 0xffffff;
-                cgxWrite(CyberGfxBase, &trp, (UWORD)x, (UWORD)y, dist(v, cbg) <= dist(v, cfg_) ? cur : ctx);
+                cgxWrite(CyberGfxBase, &trp, (UWORD)x, (UWORD)y, y < solid || dist(v, cbg) <= dist(v, cfg_) ? cur : ctx);
             }
         ClipBlit(&trp, 0, 0, &rp, r->x0, r->y0, wd, ht, 0xc0);
     } else {   /* shortcut: deep screen without cybergraphics.library: a solid cell that hides the text */
@@ -659,7 +664,7 @@ static void draw(struct Rec *r, int active)
     if (x0 > x1 || y0 > y1) { erase(r); return; }
     if (r->drawn && r->x0 == x0 && r->y0 == y0 && r->x1 == x1 && r->y1 == y1 && r->pen == pen && r->rb == rb) return;
     erase(r);
-    r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1; r->pen = pen; r->rb = rb;
+    r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1; r->pen = pen; r->rb = rb; r->cy = y;
     r->winW = w->Width; r->winH = w->Height;
     r->drawn = (UBYTE)fill(r);
 }

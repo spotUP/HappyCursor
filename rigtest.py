@@ -173,22 +173,57 @@ time.sleep(0.5); ami.key(0x32, 0x0008)
 ns = [count(f, cp) - base_n for f in fs] if cp else []
 verdict('cursor stays during key repeat', bool(ns) and min(ns) >= 20, 'frames %d, cursor pixels min %s max %s, frames without cursor %d'
         % (len(ns), min(ns, default=None), max(ns, default=None), sum(n < 20 for n in ns)))
+
+# the hop lifts the cursor into the row above: there it must be drawn over that row's text, one solid colour, and
+# the text must come back when it lands (owner, rig 21, 2026-11-27: "draws behind the text on the row above")
+# off first, then type: a console write holds the cursor on for one ON period, so typing under ON=5000 kept it on
+# through the "off" grab and both grabs matched (rig 21, 2026-11-27: 'no cursor cell found')
+bmb('ON=20 OFF=9000 NOJUMP STYLE=BLOCK'); time.sleep(0.5)
+ami.req(0x08, bytes([4]) + b'echo ' + b'M' * 40 + b'\r'); time.sleep(1.5)   # text on every column above the prompt
+hid = grab(); bmb('ON=9000 OFF=20'); time.sleep(1); ground = grab()
+if ground == hid: time.sleep(1.5); ground = grab()   # the blink clock was at the end of its old 9 s cycle
+cell = bbox(hid, ground)
+if cell:
+    cx, cy, cw, ch = cell
+    def above(f): return [f[y][cx * 3:(cx + cw) * 3] for y in range(cy - ch, cy)]
+    has_text = len(set(px[x:x + 3] for px in above(hid) for x in range(0, len(px), 3))) >= 2
+    bmb('ON=9000 OFF=20 JUMP HEIGHT=%d HOP=600' % ch); time.sleep(0.5)
+    fs = frames(40, 0.02); peak = min(fs, key=lambda f: (bbox(hid, f) or (0, 9999))[1]); pb = bbox(hid, peak)
+    lifted = [peak[y][cx * 3:(cx + cw) * 3] for y in range(pb[1], cy)] if pb and pb[1] < cy else []
+    cols = set(px[x:x + 3] for px in lifted for x in range(0, len(px), 3))
+    bmb('ON=20 OFF=9000 NOJUMP'); time.sleep(1.5); back = above(grab()) == above(hid)
+    ok = has_text and len(lifted) >= ch // 2 and len(cols) == 1 and back
+    detail = 'cell %s, text above %s, peak box %s, lifted rows %d, colours there %d, text back %s' % (cell, has_text, pb, len(lifted), len(cols), back)
+else:
+    ok, detail = False, 'no cursor cell found'
+verdict('jump draws over the row above', ok, detail)
 bmb('QUIT'); time.sleep(1)
 
 # rainbow: the copper output is only on the emulator's real picture, not in the guest's pens: capture the FS-UAE window
 def capture(name):
     import pathlib, re
     os.makedirs(SHOTS, exist_ok=True)
-    pid = subprocess.run(['pgrep', '-f', '[f]s-uae.*build/rig%s/' % RIGN], capture_output=True, text=True).stdout.split()[0]
-    sw = os.path.join(SHOTS, 'w.swift')
-    open(sw, 'w').write(__import__('emuwin').SWIFT_WINDOWS)
-    wins = [l.split() for l in subprocess.run(['swift', sw], capture_output=True, text=True).stdout.splitlines()]
-    big = [x for x in wins if len(x) == 4 and x[1] == pid and int(x[2]) > 600 and int(x[3]) > 400]   # not the 1800x43 menu-bar strips
+    # the window id once per run: the swift lookup takes 4 to 27 s on a loaded host (rig 21, 2026-11-27)
+    if not capture.big:
+        pid = subprocess.run(['pgrep', '-f', '[f]s-uae.*build/rig%s/' % RIGN], capture_output=True, text=True).stdout.split()[0]
+        sw = os.path.join(SHOTS, 'w.swift')
+        open(sw, 'w').write(__import__('emuwin').SWIFT_WINDOWS)
+        wins = [l.split() for l in subprocess.run(['swift', sw], capture_output=True, text=True).stdout.splitlines()]
+        capture.big = [x for x in wins if len(x) == 4 and x[1] == pid and int(x[2]) > 600 and int(x[3]) > 400]   # not the 1800x43 menu-bar strips
+    big = capture.big
     # BMP, not PNG: no PIL on the rig hosts (rig 13, 2026-11-26: 'No module named PIL'), and an uncompressed 32-bit
     # BMP needs no inflate or row filters, so reading a full-window capture stays quick in plain Python
     p = os.path.join(SHOTS, name + '.bmp')
     subprocess.run(['screencapture', '-x', '-o', '-t', 'bmp', '-l' + big[0][0], p], check=True)
     return read_bmp(p)
+capture.big = None
+def settle(name, done, secs=20):
+    # the emulator's picture trails the guest by seconds on a loaded host: one fixed sleep read a rainbow 6 s after
+    # QUIT that was gone 5 s later (rig 21, 2026-11-27). Capture until the state shows or secs run out
+    t = time.time()
+    while True:
+        r = saturated(capture(name)); ys = [y for y in r if y not in base]
+        if done(ys) or time.time() - t > secs: return r, ys, time.time() - t
 def read_bmp(p):
     b = open(p, 'rb').read()
     off, = struct.unpack('<I', b[10:14]); W, H = struct.unpack('<ii', b[18:26]); bpp, = struct.unpack('<H', b[28:30])
@@ -211,13 +246,13 @@ def saturated(im):
 box = open_window('HappyTest2')
 base = saturated(capture('base'))
 say('rainbow start', bmb('RAINBOW ON=5000 OFF=20 STYLE=BLOCK SPEED=1'))
-time.sleep(1.5); r1 = saturated(capture('rb1')); x1 = [x for y, v in saturated.xs.items() if y not in base for x in v]; time.sleep(0.5); r2 = saturated(capture('rb2'))
+r1, _, t_on = settle('rb1', lambda ys: len(ys) >= 4); x1 = [x for y, v in saturated.xs.items() if y not in base for x in v]; time.sleep(0.5); r2 = saturated(capture('rb2'))
 c1 = set().union(*[v for y, v in r1.items() if y not in base]) if r1 else set()
 c2 = set().union(*[v for y, v in r2.items() if y not in base]) if r2 else set()
 rowcols = [sorted(v)[0] for y, v in sorted(r1.items()) if y not in base]
 # 4, not 6: the same 8-line rainbow counted 5 to 9 colours over 8 captures (saturation filter and the host's colour
 # conversion drop hues; a hop squashes the block to 6 lines); one solid colour would count 1
-verdict('rainbow distinct per line', len(c1) >= 4, '%d colours, rows sample %s' % (len(c1), rowcols[:16]))
+verdict('rainbow distinct per line', len(c1) >= 4, '%d colours, rows sample %s, shown after %.1f s' % (len(c1), rowcols[:16], t_on))
 # the backdrop is drawn in the same pen as the cursor: the copper colour must not leave the cursor columns
 # (one text cell is 32 host pixels; the copper window is 2 cells, the cursor 1)
 verdict('rainbow confined to cursor', bool(x1) and max(x1) - min(x1) < 72, 'saturated host x %s..%s on %d rows' % (min(x1, default=None), max(x1, default=None), len([y for y in r1 if y not in base])))
@@ -232,14 +267,13 @@ for i in range(6):
     if ys: tops.add(min(ys))
 verdict('rainbow follows jump', len(tops) >= 2, 'rainbow top rows %s' % sorted(tops))
 # item 5: an explicit colour turns RAINBOW off in the running copy; RAINBOW turns it back on
-bmb('COLOR=1'); time.sleep(1.5)
-rc_ = saturated(capture('rc')); left = [y for y in rc_ if y not in base]
-bmb('RAINBOW'); time.sleep(1.5)
-rr = saturated(capture('rr')); back = [y for y in rr if y not in base]
-verdict('COLOR turns rainbow off', not left and len(back) >= 4, 'saturated rows after COLOR=1: %d, after RAINBOW: %d' % (len(left), len(back)))
-bmb('QUIT'); time.sleep(2)
-rq = saturated(capture('rq')); left = [y for y in rq if y not in base]
-verdict('quit removes copper list', not left, 'saturated rows left %d' % len(left))
+bmb('COLOR=1'); _, left, t1 = settle('rc', lambda ys: not ys)
+bmb('RAINBOW'); _, back, t2 = settle('rr', lambda ys: len(ys) >= 4)
+verdict('COLOR turns rainbow off', not left and len(back) >= 4, 'saturated rows after COLOR=1: %d (%.1f s), after RAINBOW: %d (%.1f s)' % (len(left), t1, len(back), t2))
+bmb('QUIT'); rq, left, tq = settle('rq', lambda ys: not ys)
+xs = [x for y in left for x in saturated.xs[y]]
+where = 'y %s..%s x %s..%s colours %s' % (min(left, default=None), max(left, default=None), min(xs, default=None), max(xs, default=None), sorted(set().union(*[rq[y] for y in left]))[:4] if left else [])
+verdict('quit removes copper list', not left, 'saturated rows left %d (%s), gone after %.1f s' % (len(left), where, tq))
 
 subprocess.run(['rm', '-rf', SHOTS])
 say('ALL PASS' if all(results.values()) else 'SOME FAIL', sum(results.values()), '/', len(results))

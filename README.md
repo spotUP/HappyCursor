@@ -123,7 +123,9 @@ Happy Cursor patches console.device `BeginIO` and `CloseDevice` with
 console's cursor cell. It first copies the pixels under the cursor into a small
 bitmap. It then draws the cell as inverse video: every background pixel takes
 the cursor colour and every other pixel takes the background colour (or the
-text colour, when the cursor colour is the background colour). To erase, it
+text colour, when the cursor colour is the background colour). Only its own
+row is inverse: the part a hop lifts into the row above is solid cursor colour,
+drawn over that row's text. To erase, it
 puts the saved pixels back, so every pixel comes back exactly.
 
 Before every console write the cursor is erased, so the console always draws
