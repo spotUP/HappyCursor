@@ -49,6 +49,10 @@ RAINBOW draws the cursor in one pen and installs a user copper list on the scree
 - Only the active window's cursor carries the rainbow. The copper list is rebuilt when the cursor moves; inside the console patch it is not rebuilt (small caller stacks) and one rebuild is owed to the next frame.
 - `RAINBOW` is removed by `NORAINBOW`, by a colour option, and on `QUIT`.
 
+## The cursor-report API
+
+The public port also takes messages (header `include/happycursor.h`). Once per video frame the background process first drops API windows that closed without `HC_GONE` (it walks Intuition's screen and window lists under `LockIBase`), then empties the port. Every message is checked before use: length, magic, version, type, a window that is really open, and a cell inside the window of 1 to 128 pixels a side; a bad one is replied with an error code and nothing is drawn. ARexx messages are told apart by their `REXX` node name, parsed by `hcmsg.h` (shared with the host test `test/hcmsg_test.c`) and answered with result 0 or 10. An API window is a record like a console's, keyed by its window instead of its console unit, so the same draw, blink, hop and rainbow code runs; only the cell comes from the message instead of the ConUnit. `HC_SHOW` stores the cell and the frame loop draws it; `HC_HIDE` erases before the reply. Because an ARexx client cannot wait for a hide, an API cell is read back before it is erased: if the program drew there since (the pens differ from what Happy Cursor drew), the saved pixels are not put back.
+
 ## Starting and stopping
 
 Started from a shell, the program creates its background process with its own segment list (16 KB stack) and returns. Started from Workbench it takes the startup message, starts the same process if none is running, and replies. `QUIT` signals the background process with Ctrl-C; it erases its cursors, gives every console its own cursor back, removes the copper list, releases pens, unpatches console.device, waits for patches in progress to finish, and exits.

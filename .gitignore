@@ -4,3 +4,4 @@ HappyCursor
 *.log
 rigtest-*.txt
 test/rbwait_test
+test/hcmsg_test

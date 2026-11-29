@@ -96,7 +96,7 @@ Change the running copy (only the options you give change):
 
 ## Troubleshooting
 
-- **No cursor change in an editor or other program.** Only console.device windows are changed; programs that draw their own cursor are left alone.
+- **No cursor change in an editor or other program.** Only console.device windows are changed, and programs that use the cursor-report API (`include/happycursor.h`). For CygnusEd and GoldED start `rexx/HappyCED.rexx` or `rexx/HappyGoldED.rexx` from the editor; if the cursor sits beside the text, set `OX` / `OY` at the top of the script.
 - **"needs the stock ROM console.device".** UP-Term's own console.device is active. Use its own cursor settings.
 - **"HappyCursor: not running".** `QUIT` was given but no copy runs.
 - **Rainbow does not show; one message "RAINBOW needs a native chipset screen, plain blink".** The window is on an RTG screen, or no rainbow pen was available. RAINBOW works on native chipset screens only.

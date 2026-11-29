@@ -79,9 +79,16 @@ Happy Cursor never changes a palette register for a plain colour; pens from `Obt
 
 Removes the copper list, releases any pen, takes out the console.device patch and gives every console its own cursor back (where the program in it wants one). If another program patched console.device after Happy Cursor, `QUIT` waits and retries every 5 seconds until that patch is gone, so it never cuts the other patch out.
 
+## Cursor-report API (programs and editors)
+
+A program that draws its own text cursor can tell Happy Cursor where the cursor is; Happy Cursor then draws its effect there, exactly as in a console window. Send `struct HappyCursorMsg` messages (`HC_SHOW` with the cell, `HC_HIDE` before you draw into it, `HC_GONE` before `CloseWindow`) to the public port `HappyCursor`. The header [include/happycursor.h](include/happycursor.h) has the protocol, fields and result codes.
+
+The same port takes ARexx commands (`ADDRESS HappyCursor`): `SHOW <win> x y w h`, `CELL <win> col row [ox oy]`, `HIDE <win>`, `GONE <win>`, where `<win>` is `ACTIVE` or a window address. Two clients are included: [rexx/HappyCED.rexx](rexx/HappyCED.rexx) for CygnusEd and [rexx/HappyGoldED.rexx](rexx/HappyGoldED.rexx) for GoldED. Start one from the editor's ARexx menu.
+
 ## Known limits
 
-- Only console.device windows. Programs that draw their own cursor are not changed.
+- Console.device windows, plus programs that report their cursor through the API (below). Other programs that draw their own cursor are not changed.
+- The CygnusEd and GoldED scripts use editor ARexx commands not yet checked on a real editor (marked in each script).
 - At most 32 console windows are tracked at a time.
 - RAINBOW: native chipset screens only; colours are 12-bit on OCS/ECS and with a shared pen, 24-bit on AGA with an exclusive pen; one rainbow cursor at a time (the active window's); `LEAD` was measured on FS-UAE and may need adjusting on real hardware.
 

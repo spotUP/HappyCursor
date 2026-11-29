@@ -37,14 +37,17 @@
 #include <graphics/view.h>
 #include <graphics/rastport.h>
 #include <workbench/startup.h>
+#include <rexx/storage.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
 #include "rbwait.h"
+#include "include/happycursor.h"
+#include "hcmsg.h"
 
-#define PORTNAME "HappyCursor"
-const char verstr[] = "$VER: HappyCursor 1.0 (26.11.2026)";
+#define PORTNAME HC_PORTNAME
+const char verstr[] = "$VER: HappyCursor 1.1 (29.11.2026)";
 #define MAXUNITS 32
 enum { BLOCK = 1, LINE, UNDERLINE };
 enum { BARS_SCROLL, BARS_JUMP };
@@ -78,7 +81,11 @@ struct Rec {
     WORD cy;                         /* top of the cursor's own cell: a hop lifts y0 above it */
     WORD sw, sh, sd;                 /* size of save, tmp and pix */
     struct BitMap *save, *tmp;       /* the pixels under our cursor, put back by erase(); tmp: one row for ReadPixelArray8 */
-    UBYTE *pix;                      /* the cell as pens */
+    UBYTE *pix;                      /* the cell as pens; its second half: the cell read back before erase (API) */
+    UBYTE api;                       /* reported through the port (include/happycursor.h): unit is the window, no console */
+    struct Window *win;              /* the cursor's window */
+    WORD gx, gy, gw, gh, bg, fg;     /* its cell (window pixels) and the cell's background and text pens */
+    struct MsgPort *owner;           /* API from ARexx: the script's reply port the record is bound to, else NULL */
 };
 
 typedef void (*BeginIOFn)(__reg("a1") struct IORequest *, __reg("a6") struct Device *);
@@ -246,11 +253,25 @@ static struct Rec *find(struct Unit *u, int add)
 {
     struct Rec *r, *fr = NULL;
     for (r = recs; r < recs + MAXUNITS; r++) {
-        if (r->unit == u) return r;
+        if (r->unit == u && !r->api) return r;
         if (!r->unit && !fr) fr = r;
     }
     if (!add || !fr) return NULL;
-    fr->unit = u; fr->pstate = 0; fr->appOn = 1; fr->conShown = 1; fr->drawn = 0; fr->hold = 0; fr->typed = 0;
+    fr->unit = u; fr->api = 0; fr->owner = NULL; fr->pstate = 0; fr->appOn = 1; fr->conShown = 1; fr->drawn = 0; fr->hold = 0; fr->typed = 0;
+    return fr;
+}
+
+/* the API record of window w, or the one ARexx script o is bound to (its first window); console fields stay idle */
+static struct Rec *apiFind(struct Window *w, struct MsgPort *o, int add)
+{
+    struct Rec *r, *fr = NULL;
+    for (r = recs; r < recs + MAXUNITS; r++) {
+        if (r->unit && r->api && (o ? r->owner == o : !r->owner && r->win == w)) return r;
+        if (!r->unit && !fr) fr = r;
+    }
+    if (!add || !fr) return NULL;
+    fr->unit = (struct Unit *)w; fr->api = 1; fr->win = w; fr->owner = o;
+    fr->pstate = 0; fr->appOn = 1; fr->conShown = 0; fr->drawn = 0; fr->hold = 0; fr->typed = 0;
     return fr;
 }
 
@@ -292,8 +313,7 @@ static void dropSave(struct Rec *r)
    holes in the cursor, so the text looked drawn in front of it (owner, rig 21, 2026-11-27). */
 static int fill(struct Rec *r)
 {
-    struct ConUnit *cu = (struct ConUnit *)r->unit;
-    struct Window *w = cu->cu_Window;
+    struct Window *w = r->win;
     struct RastPort rp = *w->RPort, srp, trp;   /* a copy: the console's pens and modes stay as they are */
     struct BitMap *sb = w->WScreen->RastPort.BitMap;
     WORD wd = r->x1 - r->x0 + 1, ht = r->y1 - r->y0 + 1, dep = (WORD)GetBitMapAttr(sb, BMA_DEPTH);
@@ -304,7 +324,7 @@ static int fill(struct Rec *r)
         r->save = AllocBitMap(sw, sh, dep, 0, sb);
         /* planar: the one-row temp of the pixel array calls; deeper: a full friend bitmap the cell is drawn in */
         r->tmp = dep > 8 ? AllocBitMap(sw, sh, dep, 0, sb) : AllocBitMap(sw, 1, dep, 0, NULL);
-        r->pix = AllocVec((ULONG)sw * sh, MEMF_ANY);
+        r->pix = AllocVec((ULONG)sw * sh << 1, MEMF_ANY);
         if (!r->save || !r->tmp || !r->pix) { dropSave(r); return 0; }
         r->sw = sw; r->sh = sh; r->sd = dep;
     }
@@ -312,7 +332,7 @@ static int fill(struct Rec *r)
     ClipBlit(&rp, r->x0, r->y0, &srp, 0, 0, wd, ht, 0xc0);
     rp.Mask = 0xff; SetDrMd(&rp, JAM1);
     if (dep <= 8) {
-        WORD bg = cu->cu_BgPen, txt = r->pen == bg ? cu->cu_FgPen : bg;
+        WORD bg = r->bg, txt = r->pen == bg ? r->fg : bg;
         LONG i, n = (LONG)((wd + 15) & ~15) * ht;   /* rows are padded to 16 pixels */
         UBYTE *p = r->pix;
         InitRastPort(&trp); trp.BitMap = r->tmp;
@@ -324,8 +344,8 @@ static int fill(struct Rec *r)
         /* no pens to read back: a pixel nearer the background colour than the text colour is background. The cell
            is built in tmp (no layers there) and blitted in, so the window's clipping holds */
         struct ColorMap *cm = w->WScreen->ViewPort.ColorMap;
-        WORD bg = cu->cu_BgPen, x, y;
-        ULONG cbg = penRgb(cm, bg), cfg_ = penRgb(cm, cu->cu_FgPen), cur = penRgb(cm, r->pen),
+        WORD bg = r->bg, x, y;
+        ULONG cbg = penRgb(cm, bg), cfg_ = penRgb(cm, r->fg), cur = penRgb(cm, r->pen),
               ctx = r->pen == bg ? cfg_ : cbg, v;
         InitRastPort(&trp); trp.BitMap = r->tmp;
         for (y = 0; y < ht; y++)
@@ -344,13 +364,24 @@ static int fill(struct Rec *r)
 static void erase(struct Rec *r)
 {
     struct Window *w;
-    struct RastPort rp, srp;
+    struct RastPort rp, srp, trp;
     if (!r->drawn) return;
     r->drawn = 0;
-    w = ((struct ConUnit *)r->unit)->cu_Window;
+    w = r->win;
     /* shortcut: a resize redraws the window from the console's own task; then our pixels are gone */
     if (w->Width != r->winW || w->Height != r->winH) return;
     rp = *w->RPort; rp.Mask = 0xff;
+    /* an API app may have drawn over our cell without HC_HIDE first (an ARexx client cannot wait for one): the
+       saved pixels go back only while the cell still shows what fill() drew, else they would wipe the app's new ones.
+       shortcut: planar and 8-bit screens only; deeper ones restore unchecked */
+    if (r->api && r->sd <= 8) {
+        WORD wd = r->x1 - r->x0 + 1, ht = r->y1 - r->y0 + 1;
+        LONG i, n = (LONG)((wd + 15) & ~15) * ht;
+        UBYTE *now = r->pix + (LONG)r->sw * r->sh;
+        InitRastPort(&trp); trp.BitMap = r->tmp;
+        ReadPixelArray8(&rp, r->x0, r->y0, r->x1, r->y1, now, &trp);
+        for (i = 0; i < n; i++) if (now[i] != r->pix[i]) return;
+    }
     InitRastPort(&srp); srp.BitMap = r->save;
     ClipBlit(&srp, 0, 0, &rp, r->x0, r->y0, r->x1 - r->x0 + 1, r->y1 - r->y0 + 1, 0xc0);
 }
@@ -403,18 +434,22 @@ static void newBeginIO(__reg("a1") struct IORequest *io, __reg("a6") struct Devi
     inPatch--;
 }
 
+/* forget a record whose window is still open (w: its window, NULL for a console without one) */
+static void drop(struct Rec *r, struct Window *w)
+{
+    if (r->rb) rbRemove();   /* the screen may close next: our copper list must go first */
+    if (w && w->WScreen == obScr) obRelease();   /* and our pen */
+    dropSave(r);
+    r->unit = NULL; r->api = 0;
+}
+
 static BPTR newClose(__reg("a1") struct IORequest *io, __reg("a6") struct Device *dev)
 {
     BPTR seg;
     struct Rec *r;
     inPatch++;
     ObtainSemaphore(&sem);
-    if ((r = find(io->io_Unit, 0))) {
-        if (r->rb) rbRemove();   /* the screen may close next: our copper list must go first */
-        if (((struct ConUnit *)r->unit)->cu_Window && ((struct ConUnit *)r->unit)->cu_Window->WScreen == obScr) obRelease();   /* and our pen */
-        dropSave(r);
-        r->unit = NULL;
-    }
+    if ((r = find(io->io_Unit, 0))) drop(r, ((struct ConUnit *)r->unit)->cu_Window);
     seg = oldClose(io, dev);
     ReleaseSemaphore(&sem);
     inPatch--;
@@ -626,17 +661,21 @@ static void hopShape(WORD *lift, WORD *squash)
 /* draw the cursor where it belongs now; a drawn cursor whose shape changed is erased first */
 static void draw(struct Rec *r, int active)
 {
-    struct ConUnit *cu = (struct ConUnit *)r->unit;
-    struct Window *w = cu->cu_Window;
-    /* cu_XCP/cu_YCP give the stock cursor's cell on the ROM console (rigtest 'block matches stock cursor').
-       cu_XCCP/cu_YCCP read 0,0 on UP-Term's console.device with its cursor hidden; not measured on the ROM's */
-    WORD x = cu->cu_XROrigin + cu->cu_XCP * cu->cu_XRSize, y = cu->cu_YROrigin + cu->cu_YCP * cu->cu_YRSize;
-    WORD wd = cfg.width, pen, x0, y0, x1, y1, lift = 0, sq = 0, rb = 0;
-    x0 = x; y0 = y; x1 = x + cu->cu_XRSize - 1; y1 = y + cu->cu_YRSize - 1;
-    if (cfg.style == LINE && wd < cu->cu_XRSize) x1 = x + wd - 1;
-    if (cfg.style == UNDERLINE && wd < cu->cu_YRSize) y0 = y1 - wd + 1;
+    struct Window *w;
+    WORD x, y, wd = cfg.width, pen, x0, y0, x1, y1, lift = 0, sq = 0, rb = 0;
+    if (!r->api) {   /* a console: its cell from the ConUnit now; an API record holds the cell last reported */
+        struct ConUnit *cu = (struct ConUnit *)r->unit;
+        /* cu_XCP/cu_YCP give the stock cursor's cell on the ROM console (rigtest 'block matches stock cursor').
+           cu_XCCP/cu_YCCP read 0,0 on UP-Term's console.device with its cursor hidden; not measured on the ROM's */
+        r->win = cu->cu_Window; r->gw = cu->cu_XRSize; r->gh = cu->cu_YRSize; r->bg = cu->cu_BgPen; r->fg = cu->cu_FgPen;
+        r->gx = cu->cu_XROrigin + cu->cu_XCP * cu->cu_XRSize; r->gy = cu->cu_YROrigin + cu->cu_YCP * cu->cu_YRSize;
+    }
+    w = r->win; x = r->gx; y = r->gy;
+    x0 = x; y0 = y; x1 = x + r->gw - 1; y1 = y + r->gh - 1;
+    if (cfg.style == LINE && wd < r->gw) x1 = x + wd - 1;
+    if (cfg.style == UNDERLINE && wd < r->gh) y0 = y1 - wd + 1;
     if (cfg.jump && active && (!cfg.still || !r->typed)) hopShape(&lift, &sq);   /* TYPING=STILL: ground only on a frame with a write; hops again the next frame */
-    if (cfg.rainbow && active && (pen = rbAcquire(w->WScreen, cu->cu_BgPen)) >= 0) {
+    if (cfg.rainbow && active && (pen = rbAcquire(w->WScreen, r->bg)) >= 0) {
         /* the band is the cursor's whole travel; its bars scroll up and down in it (BARS=SCROLL) or ride with the hop (BARS=JUMP) */
         struct ViewPort *vp = &w->WScreen->ViewPort;
         WORD hs = (vp->Modes & SUPERHIRES) ? 2 : (vp->Modes & HIRES) ? 1 : 0;
@@ -652,7 +691,7 @@ static void draw(struct Rec *r, int active)
             if (noCop) rbStale = 1;   /* the main loop rebuilds it next frame; the cursor shows meanwhile */
             else { rbH = h; rbPad = pad; rbOff = off; rbCopper(by0, by1); }
         }
-    } else pen = userPen(w->WScreen, cu->cu_BgPen);
+    } else pen = userPen(w->WScreen, r->bg);
     if (sq) {   /* landing: flatter and wider */
         if (y1 - y0 >= 3) y0 += (y1 - y0 + 1) >> 2;
         x0--; x1++;
@@ -759,6 +798,97 @@ static LONG romConsole(void)
     return rom;
 }
 
+/* w (if not NULL) is an open window, s (if not NULL) an open screen: the API's pointers come from other tasks.
+   shortcut: a window that closes between this check and our draw in the same frame is not covered (no lock is
+   held across the draw); an app that sends HC_GONE before CloseWindow never meets it */
+static int alive(struct Window *w, struct Screen *s)
+{
+    struct Screen *sc;
+    struct Window *x;
+    int ok = 0;
+    ULONG lk = LockIBase(0);
+    for (sc = IntuitionBase->FirstScreen; sc && !ok; sc = sc->NextScreen) {
+        if (sc == s) ok = 1;
+        if (w) for (x = sc->FirstWindow; x; x = x->NextWindow) if (x == w) { ok = 1; break; }
+    }
+    UnlockIBase(lk);
+    return ok;
+}
+
+/* API records whose window closed without HC_GONE: their pixels went with the window, so nothing is erased */
+static void apiPrune(void)
+{
+    struct Rec *r;
+    for (r = recs; r < recs + MAXUNITS; r++) {
+        if (!r->unit || !r->api || alive(r->win, NULL)) continue;
+        if (r->rb) {
+            if (alive(NULL, rbScr)) rbRemove();
+            else { rbScr = NULL; rbList = NULL; rbPen = -1; rbY0 = -1; rbExcl = 0; }   /* CloseScreen freed them */
+        }
+        if (obScr && !alive(NULL, obScr)) { obScr = NULL; obPen = -1; }
+        r->drawn = 0;
+        dropSave(r);
+        r->unit = NULL; r->api = 0;
+    }
+}
+
+/* one HC_SHOW / HC_HIDE / HC_GONE on window w (checked open). SHOW only stores the cell: the frame loop right
+   after draws it, as for a console. HIDE erases now, so the app may draw once the reply is back */
+static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPort *o)
+{
+    struct Rec *r = apiFind(w, o, x->hm_Type == HC_SHOW);
+    WORD bg, fg;
+    if (x->hm_Type == HC_SHOW) {
+        LONG e = hcCheckCell(x->hm_X, x->hm_Y, x->hm_Width, x->hm_Height, w->Width, w->Height);
+        if (e) return e;
+        if (x->hm_BgPen < -1 || x->hm_BgPen > 255 || x->hm_FgPen < -1 || x->hm_FgPen > 255) return HCERR_SIZE;
+        if (!r) return HCERR_FULL;
+        bg = x->hm_BgPen < 0 ? (WORD)w->RPort->BgPen : x->hm_BgPen;
+        fg = x->hm_FgPen < 0 ? (WORD)w->RPort->FgPen : x->hm_FgPen;
+        if (r->drawn && (r->gx != x->hm_X || r->gy != x->hm_Y || r->gw != x->hm_Width || r->gh != x->hm_Height
+                         || r->bg != bg || r->fg != fg)) erase(r);
+        if (!r->drawn) { r->hold = cfg.on; r->typed = 1; }   /* moved: shown solid, as after a keypress */
+        r->gx = x->hm_X; r->gy = x->hm_Y; r->gw = x->hm_Width; r->gh = x->hm_Height; r->bg = bg; r->fg = fg;
+        r->appOn = 1;
+    } else if (r) {
+        erase(r);
+        if (x->hm_Type == HC_HIDE) r->appOn = 0;
+        else drop(r, w);
+    }
+    return HCERR_OK;
+}
+
+/* a message on our port: our binary HappyCursorMsg, an ARexx command, or anything else (replied untouched).
+   An ARexx script is bound to its reply port's record: the first window it names stays its window */
+static void apiMsg(struct Message *mn)
+{
+    struct HappyCursorMsg *m = (struct HappyCursorMsg *)mn, x;
+    struct RexxMsg *rx = (struct RexxMsg *)mn;
+    struct Window *w;
+    struct Rec *b;
+    LONG e;
+    if (mn->mn_Length >= sizeof(*m) && m->hm_Magic == HC_MAGIC) {
+        if (!(e = hcCheckHead(m))) e = alive(m->hm_Window, NULL) ? apiDo(m, m->hm_Window, NULL) : HCERR_WINDOW;
+        m->hm_Result = e;
+    } else if (hcIsRexx(mn->mn_Node.ln_Name) && (rx->rm_Action & RXCODEMASK) == RXCOMM) {
+        if (!(e = hcParseRexx((const char *)rx->rm_Args[0], &x))) {
+            b = apiFind(NULL, mn->mn_ReplyPort, 0);
+            w = b ? b->win : x.hm_Window == HC_ACTIVE ? IntuitionBase->ActiveWindow : x.hm_Window;
+            if (!w || !alive(w, NULL)) e = HCERR_WINDOW;
+            else {
+                if (x.hm_Type == HCX_CELL) {   /* character cell of the RastPort's font, from the inner top left */
+                    WORD cw = (WORD)w->RPort->TxWidth, ch = (WORD)w->RPort->TxHeight;
+                    x.hm_X = w->BorderLeft + x.hm_Width + x.hm_X * cw; x.hm_Y = w->BorderTop + x.hm_Height + x.hm_Y * ch;
+                    x.hm_Width = cw; x.hm_Height = ch; x.hm_Type = HC_SHOW;
+                }
+                e = apiDo(&x, w, mn->mn_ReplyPort);
+            }
+        }
+        rx->rm_Result1 = e ? 10 : 0; rx->rm_Result2 = 0;
+    }
+    if (mn->mn_ReplyPort) ReplyMsg(mn);
+}
+
 static void run(void)
 {
     struct MsgPort *rp;
@@ -818,6 +948,8 @@ static void run(void)
         phaseOn = t < cfg.on;
         if ((jt += d) >= cfg.hop) jt = 0;
         act = IntuitionBase->ActiveWindow;
+        apiPrune();
+        { struct Message *mn; while ((mn = GetMsg(&bp->mp))) apiMsg(mn); }
         if (!cfg.rainbow) rbRemove();
         else if (rbList && (rbCount += d) >= cfg.speed) {   /* scroll the rainbow */
             rbCount = 0;
@@ -835,14 +967,14 @@ static void run(void)
         for (r = recs; r < recs + MAXUNITS; r++) {
             WORD active, want;
             if (!r->unit) continue;
-            if (r->appOn && r->conShown && !r->pstate) { conWrite(r, "\x9b" "0 p", 4); r->conShown = 0; }
-            active = ((struct ConUnit *)r->unit)->cu_Window == act;
+            if (!r->api && r->appOn && r->conShown && !r->pstate) { conWrite(r, "\x9b" "0 p", 4); r->conShown = 0; }
+            active = (r->api ? r->win : ((struct ConUnit *)r->unit)->cu_Window) == act;
             want = r->appOn && !r->conShown && (!active || r->hold > 0 || phaseOn || cfg.jump);   /* a hop is motion enough: no blink */
             if (r->hold > 0) r->hold -= d;
             if (r->drawn && (r->rb != (active && cfg.rainbow))) erase(r);   /* moved in or out of rainbow */
             if (want && (!r->drawn || cfg.jump || rbStale)) {   /* a jumping cursor is redrawn when its shape moves */
                 draw(r, active);
-                if (cfg.rainbow && active && !r->rb && !warned) {
+                if (cfg.rainbow && active && !r->rb && !warned && !r->api) {
                     warned = 1;   /* RTG or no free pen: plain blink; tell the shell once */
                     conWrite(r, "HappyCursor: RAINBOW needs a native chipset screen, plain blink\n", -1);
                 }
@@ -857,9 +989,9 @@ static void run(void)
     ObtainSemaphore(&sem);
     for (r = recs; r < recs + MAXUNITS; r++)
         if (r->unit) {
-            erase(r);
+            if (!r->api || alive(r->win, NULL)) erase(r);
             dropSave(r);
-            if (r->appOn && !r->conShown && !r->pstate) { conWrite(r, "\x9b p", 3); r->conShown = 1; }
+            if (!r->api && r->appOn && !r->conShown && !r->pstate) { conWrite(r, "\x9b p", 3); r->conShown = 1; }
         }
     rbRemove();
     obRelease();
@@ -875,6 +1007,7 @@ static void run(void)
         Delay(250);  /* someone patched on top of us: removing ours would cut theirs; retry in 5 s */
     }
     RemPort(&bp->mp);
+    { struct Message *mn; while ((mn = GetMsg(&bp->mp))) ReplyMsg(mn); }   /* late senders get their message back */
     Permit();
     /* shortcut: a task preempted on the very first or last instruction of a patch is not
        counted; the 1 s pause covers that in practice */
