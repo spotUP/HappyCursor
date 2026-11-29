@@ -42,9 +42,7 @@
 #include <proto/dos.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
-#include "rbwait.h"
 #include "include/happycursor.h"
-#include "hcmsg.h"
 
 #define PORTNAME HC_PORTNAME
 const char verstr[] = "$VER: HappyCursor 1.1 (29.11.2026)";
@@ -230,6 +228,11 @@ LONG entry(void)
     CloseLibrary((struct Library *)DOSBase);
     return rc;
 }
+
+/* code-carrying headers come after entry(): vbcc emits functions in source order and entry() must start the hunk
+   (7bb5944 had rbWaitH at offset 0, so every CLI run returned garbage and nothing started) */
+#include "rbwait.h"
+#include "hcmsg.h"
 
 /* COLOR=#RRGGBB | $RRGGBB | 0xRRGGBB | <pen> (same as PEN) | NONE (back to the default) */
 static LONG parseColor(UBYTE *s, struct Cfg *c)
