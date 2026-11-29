@@ -41,6 +41,7 @@
 #include <proto/dos.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
+#include "rbwait.h"
 
 #define PORTNAME "HappyCursor"
 const char verstr[] = "$VER: HappyCursor 1.0 (26.11.2026)";
@@ -542,8 +543,9 @@ static WORD rbAcquire(struct Screen *scr, WORD bg)
    it, so no rainbow showed at any swept LEAD (rig 21, 2026-11-26). rbPad is therefore 1 move more than the
    cursor's width needs: the colour is on for 32 hires pixels and any grid position within 8 pixels fits.
    AGA then puts the screen colour's low nibbles back (LOCT=1), 3 moves = 48 hires pixels later.
-   shortcut: other pixels in that pen within 2 cells left / 2 right of the cursor are rainbow, and up to 6 cells
-   further right show the 12-bit screen colour. */
+   The wait rounds up (rbWaitH), so no pixel left of the cursor changes colour.
+   shortcut: other pixels in that pen up to 2 cells right of the cursor are rainbow, and up to 6 cells further
+   right show the 12-bit screen colour; a wait on the hires grid would need a copper per-pixel trick, not worth it. */
 static void rbCopper(WORD y0, WORD y1)
 {
     struct UCopList *ucl = AllocMem(sizeof(*ucl), MEMF_PUBLIC | MEMF_CLEAR), *old = rbList;
@@ -638,14 +640,13 @@ static void draw(struct Rec *r, int active)
         /* the band is the cursor's whole travel; its bars scroll up and down in it (BARS=SCROLL) or ride with the hop (BARS=JUMP) */
         struct ViewPort *vp = &w->WScreen->ViewPort;
         WORD hs = (vp->Modes & SUPERHIRES) ? 2 : (vp->Modes & HIRES) ? 1 : 0;
-        WORD by0 = y0 - (cfg.jump ? cfg.height : 0), by1 = y1, h = (diwLeft(vp) + ((w->LeftEdge + x0) >> hs) - cfg.lead) >> 1;
+        WORD by0 = y0 - (cfg.jump ? cfg.height : 0), by1 = y1, h = rbWaitH(diwLeft(vp), w->LeftEdge + x0, hs, cfg.lead);
         WORD pad = 1 + ((((x1 - x0 + 1) >> hs) + 3) >> 3);   /* 1 spare move: see rbCopper */
         WORD off = cfg.bars == BARS_JUMP ? lift : rbOff;   /* BARS=JUMP: the bars ride up with the cursor */
         if (by0 < w->BorderTop) by0 = w->BorderTop;
         if (by1 > w->Height - w->BorderBottom - 1) by1 = w->Height - w->BorderBottom - 1;
         by0 += w->TopEdge; by1 += w->TopEdge;
         if (by0 < 0) by0 = 0;
-        if (h < 0) h = 0;
         rb = 1;
         if (by0 <= by1 && (by0 != rbY0 || by1 != rbY1 || h != rbH || pad != rbPad || off != rbOff)) {
             if (noCop) rbStale = 1;   /* the main loop rebuilds it next frame; the cursor shows meanwhile */

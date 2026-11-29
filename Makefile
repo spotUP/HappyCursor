@@ -10,3 +10,6 @@ happycursor.o: happycursor.c
 
 clean:
 	rm -f happycursor.o HappyCursor
+
+test:
+	cc -O2 -Wall -o test/rbwait_test test/rbwait_test.c && ./test/rbwait_test

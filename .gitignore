@@ -3,3 +3,4 @@ __pycache__/
 HappyCursor
 *.log
 rigtest-*.txt
+test/rbwait_test

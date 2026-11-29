@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- RAINBOW on a screen with no free pen: the colour no longer spills onto pixels left of the cursor (the copper wait now rounds up to its 4-pixel grid).
+
 ## v1.0 - 2026-11-27
 
 First release.
