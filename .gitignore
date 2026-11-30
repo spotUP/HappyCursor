@@ -5,3 +5,4 @@ HappyCursor
 rigtest-*.txt
 test/rbwait_test
 test/hcmsg_test
+test/rbstep_test
