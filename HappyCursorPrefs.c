@@ -33,7 +33,7 @@ static const char *const tabNames[] = { "Presets", "Cursor", "Gradient", NULL };
 /* the built-in rainbow as stops, the start point of a custom gradient */
 static const ULONG rainbowStops[] = { 0xFF0000, (17UL << 24) | 0xFFFF00, (33UL << 24) | 0x00FF00, (50UL << 24) | 0x00FFFF,
                                       (67UL << 24) | 0x0000FF, (83UL << 24) | 0xFF00FF };
-#define NSWATCH 24
+#define NSWATCH 12   /* each swatch is at least two font widths: 24 made the window wider than a 640 screen */
 
 enum { ID_STOP = 1, ID_COLOR, ID_POS, ID_ADD, ID_REMOVE, ID_UP, ID_DOWN, ID_MODE, ID_SAVE, ID_USE, ID_CANCEL, ID_PRESET };   /* ID_PRESET + family */
 
@@ -368,6 +368,7 @@ static Object *build(void)
 
     st[n].ti_Tag = MUIA_Group_Horiz, st[n++].ti_Data = TRUE;
     st[n].ti_Tag = MUIA_Group_Spacing, st[n++].ti_Data = 0;
+    st[n].ti_Tag = MUIA_UserData, st[n++].ti_Data = UPV_Panel_KeepSpacing;   /* else the panel spreads the swatches a gap apart */
     for (i = 0; i < NSWATCH; i++) st[n].ti_Tag = MUIA_Group_Child, st[n++].ti_Data = (ULONG)(oSwatch[i] = MUI_NewObject((char *)MUIC_UP_Colorfield, TAG_DONE));
     st[n].ti_Tag = TAG_DONE;
     row = MUI_NewObjectA((char *)MUIC_Group, st);
@@ -406,8 +407,9 @@ static Object *build(void)
     tabs = MUI_NewObject((char *)MUIC_UP_Tabs, UPA_Tabs_Captions, (ULONG)tabNames, TAG_DONE);
     bottom = MUI_NewObject((char *)MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_FillArea, FALSE, MUIA_Group_Child, (ULONG)(bSave = button("Save")),
                            MUIA_Group_Child, (ULONG)(bUse = button("Use")), MUIA_Group_Child, (ULONG)(bCancel = button("Cancel")), TAG_DONE);
+    /* the pages scroll: their minimum (the Cursor page) is taller than a 512 row screen, and MUI opens no window larger than the screen */
     root = MUI_NewObject((char *)MUIC_UP_Panel, UPA_Panel_Role, (ULONG)UPV_Panel_Role_Panel, MUIA_Group_Child, (ULONG)tabs, MUIA_Group_Child,
-                         (ULONG)pages, MUIA_Group_Child, (ULONG)bottom, TAG_DONE);
+                         (ULONG)MUI_NewObject((char *)MUIC_UP_Scrollgroup, MUIA_Group_Child, (ULONG)pages, TAG_DONE), MUIA_Group_Child, (ULONG)bottom, TAG_DONE);
     if (!root) return NULL;
     oWin = MUI_NewObject((char *)MUIC_Window, MUIA_Window_Title, (ULONG) "HappyCursor Preferences", MUIA_Window_ID, 0x48435052UL,
                          MUIA_Window_RootObject, (ULONG)root, TAG_DONE);
@@ -446,7 +448,8 @@ int main(void)
         showGradient(0);   /* Built-in Rainbow shows its stops, ready to edit */
         showStop(0);
         SetAttrs(oWin, MUIA_Window_Open, TRUE, TAG_DONE);
-        for (rc = RETURN_OK;;) {
+        if (!get1(oWin, MUIA_Window_Open)) PutStr((STRPTR) "HappyCursorPrefs: the window does not open (larger than the screen?)\n");
+        else for (rc = RETURN_OK;;) {
             id = DoMethod(oApp, MUIM_Application_NewInput, (ULONG)&sigs);
             if (id == (ULONG)MUIV_Application_ReturnID_Quit || id == ID_CANCEL) break;
             if (id == ID_SAVE || id == ID_USE) { store(id == ID_SAVE); break; }
