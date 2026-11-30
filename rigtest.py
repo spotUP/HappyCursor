@@ -51,7 +51,9 @@ def open_window(title, w=520, h=110, secs=30):
         say('[ERROR] window %r not open after 3 tries; uitree screens/windows: %s' % (title, seen)); sys.exit(2)
     box = win['box']; ami.click_px(box[0] + box[2] // 2, box[1] + box[3] // 2); time.sleep(1)
     return box
-if os.environ.get('SKIP_AGA') != '1':
+# a rig booted in the aga screen mode from the start needs no switch and no reboot mid-test
+SMODE = os.path.join('/Users/spot/Code/UP-Term/vtcon/build/rig%s' % RIGN, 'screenmode.name')
+if os.environ.get('SKIP_AGA') != '1' and not (os.path.exists(SMODE) and open(SMODE).read().strip() == 'aga'):
     r = rig('aga'); say('rig aga rc', r.returncode, r.stdout.strip().splitlines()[-1:] if r.stdout else '')
     while 'wasabid' not in rig('status').stdout: time.sleep(10)
     time.sleep(10)
@@ -65,6 +67,9 @@ for t in ('HappyTest', 'HappyTest2', 'AmigaShell'):
         ami.raise_window(t); time.sleep(1); b = w['box']; ami.click_px(b[0] + b[2] // 2, b[1] + b[3] // 2); time.sleep(1)
         ami.req(0x08, bytes([4]) + b'EndShell\r'); time.sleep(2)
 results = {}
+# what the rig image has: consoles and editors the clients and the tool are meant for
+say('inventory', ex('List SYS: ALL PAT=#?(KingCON#?|KCON#?|ViNCEd#?|Vinced#?|CygnusEd#?|GoldED#?) LFORMAT %p%n', 90)[1].strip().splitlines()[:12])
+say('devices', [d for d in ex('Assign DEVICES')[1].split() if d.rstrip(':').upper() in ('KCON', 'VNC', 'NEWCON', 'GOLDED', 'CED')])
 def verdict(name, ok, detail):
     results[name] = ok; say('[%s] %s: %s' % ('PASS' if ok else 'FAIL', name, detail))
 ami.put(binp, 'RAM:HappyCursor')
@@ -156,6 +161,22 @@ else:
     ok, txt, on_bg, on_txt, cp = False, set(), set(), set(), None
 verdict('cursor over text is solid and readable', ok, 'cell %s, under: background %s text %s; drawn: on background %s on text %s'
         % (c, bgc if c else None, sorted(txt), sorted(on_bg), sorted(on_txt)))
+# item 3: PEN=<n> draws the cursor in that pen (planar, no palette write): one solid colour per pen, two pens differ
+def drawn(args):
+    bmb('ON=20 OFF=9000 ' + args); time.sleep(1.5); off = grab()
+    bmb('ON=9000 OFF=20'); time.sleep(1); on = grab()
+    if on == off: time.sleep(1.5); on = grab()
+    c = bbox(on, off)
+    if not c: return c, set()
+    from collections import Counter
+    bg = Counter(off[y][x * 3:x * 3 + 3] for y in range(c[1], c[1] + c[3]) for x in range(c[0], c[0] + c[2])).most_common(1)[0][0]
+    return c, set(on[y][x * 3:x * 3 + 3] for y in range(c[1], c[1] + c[3]) for x in range(c[0], c[0] + c[2]) if off[y][x * 3:x * 3 + 3] == bg)
+(c2_, p2), (c3_, p3) = drawn('PEN=2'), drawn('PEN=3')
+verdict('PEN picks the cursor pen', len(p2) == 1 and len(p3) == 1 and p2 != p3, 'PEN=2 cell %s colours %s; PEN=3 cell %s colours %s' % (c2_, sorted(p2), c3_, sorted(p3)))
+# API: a SHOW for a window that is not one (address 0) is refused with rc 10 and the tool keeps running
+ex('Run >NIL: RexxMast >NIL:'); time.sleep(3)
+rc, o = ex('''rx "address 'HappyCursor' 'SHOW 0 1 2 3 4'; say 'rc' rc; say 'port' show('P', 'HappyCursor')"''', 30)
+verdict('ARexx SHOW 0 refused rc 10, still running', 'rc 10' in o and 'port 1' in o, 'rx rc %d %r' % (rc, o.strip()))
 ami.key(0x32, 0x0008)                             # Ctrl-X: the shell drops the typed line
 
 # item 4: the cursor stays on screen while a key is held and repeats (typing, then backspace)
@@ -167,6 +188,8 @@ def hold(code, secs):
     while time.time() - t < secs: fs.append(grab())
     with ami._conn() as conn: ami._keys(conn, [(code | 0x80, 0)])
     return fs
+# the PEN test left the running copy on PEN=3: count that colour, not the default pen's (rig 32, 2026-11-30: max 0)
+cp = next(iter(p3)) if len(p3) == 1 else cp
 base_n = count(b, cp) if cp else 0   # b: the cursor off, so other pixels in the cursor colour
 fs = hold(0x32, 2.5) + hold(0x41, 3.5)            # x held, then backspace held
 time.sleep(0.5); ami.key(0x32, 0x0008)
@@ -245,8 +268,14 @@ def saturated(im):
     return rows
 box = open_window('HappyTest2')
 base = saturated(capture('base'))
+ami.req(0x08, bytes([4]) + b'XXXXXXXX'); time.sleep(1)   # text right up to the cursor: a spill shows on its pixels
 say('rainbow start', bmb('RAINBOW ON=5000 OFF=20 STYLE=BLOCK SPEED=1'))
-r1, _, t_on = settle('rb1', lambda ys: len(ys) >= 4); x1 = [x for y, v in saturated.xs.items() if y not in base for x in v]; time.sleep(0.5); r2 = saturated(capture('rb2'))
+r1, _, t_on = settle('rb1', lambda ys: len(ys) >= 4); xs1 = dict(saturated.xs); x1 = [x for y, v in saturated.xs.items() if y not in base for x in v]; # the scroll is an eased ping-pong: its offset stands still for ~22 ticks at each end, so one capture 0.5 s later
+# can land in that still phase (rig 32, 2026-11-30: 0 of 64 rows changed; 64 of 64 three seconds later)
+t = time.time()
+while True:
+    time.sleep(0.5); r2 = saturated(capture('rb2'))
+    if any(y in r2 and r2[y] != v for y, v in r1.items() if y not in base) or time.time() - t > 10: break
 c1 = set().union(*[v for y, v in r1.items() if y not in base]) if r1 else set()
 c2 = set().union(*[v for y, v in r2.items() if y not in base]) if r2 else set()
 rowcols = [sorted(v)[0] for y, v in sorted(r1.items()) if y not in base]
@@ -256,6 +285,11 @@ verdict('rainbow distinct per line', len(c1) >= 4, '%d colours, rows sample %s, 
 # the backdrop is drawn in the same pen as the cursor: the copper colour must not leave the cursor columns
 # (one text cell is 32 host pixels; the copper window is 2 cells, the cursor 1)
 verdict('rainbow confined to cursor', bool(x1) and max(x1) - min(x1) < 72, 'saturated host x %s..%s on %d rows' % (min(x1, default=None), max(x1, default=None), len([y for y in r1 if y not in base])))
+# copper spill (HC-COPPER-SPILL, 72498b1): per row the copper colour starts at the cursor's left edge and spans one
+# cell (32 host px), never the 3 lores / 7 hires px before it
+ext = {y: (min(v), max(v)) for y, v in xs1.items() if y not in base}
+verdict('no copper spill left of cursor', bool(ext) and len(set(a for a, b in ext.values())) == 1 and all(24 <= b - a + 1 <= 34 for a, b in ext.values()),
+        'row extents (left, right) %s' % sorted(set(ext.values())))
 # per row, not as a set: BARS=SCROLL moves a whole wheel turn by whole lines, so the set of colours can stay the same
 m1 = {y: v for y, v in r1.items() if y not in base}; m2 = {y: v for y, v in r2.items() if y not in base}
 moved = sum(1 for y in m1 if y in m2 and m1[y] != m2[y])

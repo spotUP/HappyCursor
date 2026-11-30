@@ -23,12 +23,12 @@ do while show('P', EDPORT)
     if datatype(line, 'W') & datatype(col, 'W') & datatype(top, 'W') then do
         now = (col - 1) (line - top)
         if now ~= last then do
-            address HappyCursor 'CELL ACTIVE' now OX OY
+            address 'HappyCursor' 'CELL ACTIVE' now OX OY
             if rc ~= 0 then leave   /* refused: the window closed, or the cell left it */
             last = now
         end
     end
     call delay(2)
 end
-if show('P', 'HappyCursor') then address HappyCursor 'GONE ACTIVE'
+if show('P', 'HappyCursor') then address 'HappyCursor' 'GONE ACTIVE'
 exit 0
