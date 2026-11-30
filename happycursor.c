@@ -887,7 +887,7 @@ static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPo
         if (!r->drawn) { r->hold = cfg.on; r->typed = STILLHOLD; }   /* moved: shown solid, as after a keypress */
         r->gx = x->hm_X; r->gy = x->hm_Y; r->gw = x->hm_Width; r->gh = x->hm_Height; r->bg = bg; r->fg = fg;
         r->appOn = 1;
-    } else if (r) {
+    } else if (r && (x->hm_Type != HC_HIDE || hcHideMine(x, r->gx, r->gy, r->gw, r->gh))) {
         erase(r);
         if (x->hm_Type == HC_HIDE) r->appOn = 0;
         else drop(r, w);

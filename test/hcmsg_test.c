@@ -72,6 +72,14 @@ int main(void)
     CHECK(hcParseRexx("", &m) == HCERR_TYPE);
     CHECK(hcParseRexx(NULL, &m) == HCERR_TYPE);
 
+    /* HIDE with a cell hides only that cell; without one, anything */
+    m = good(); m.hm_Type = HC_HIDE; m.hm_X = 0; m.hm_Y = 0; m.hm_Width = 0; m.hm_Height = 0;
+    CHECK(hcHideMine(&m, 40, 16, 8, 8));
+    m.hm_X = 40; m.hm_Y = 16; m.hm_Width = 8; m.hm_Height = 8; CHECK(hcHideMine(&m, 40, 16, 8, 8));
+    CHECK(!hcHideMine(&m, 48, 16, 8, 8));     /* another pane's SHOW moved it */
+    CHECK(!hcHideMine(&m, 40, 24, 8, 8));
+    m.hm_Height = 2; CHECK(!hcHideMine(&m, 40, 16, 8, 8));   /* a bar or underline strip of the same cell */
+
     printf(bad ? "[ERROR] %d API checks failed\n" : "[OK] API message checks\n", bad);
     return bad != 0;
 }

@@ -21,6 +21,14 @@ static LONG hcCheckCell(LONG x, LONG y, LONG w, LONG h, LONG winW, LONG winH)
     return HCERR_OK;
 }
 
+/* a HIDE that names a cell (hm_Width > 0) hides only while that cell is the one shown (gx,gy gw x gh); one that
+   names none hides whatever is shown. An app with several panes in one window (UP-Term) may send an old pane's
+   HIDE after another pane's SHOW moved the window's cursor: that HIDE must not take the new cursor away */
+static int hcHideMine(const struct HappyCursorMsg *m, LONG gx, LONG gy, LONG gw, LONG gh)
+{
+    return m->hm_Width <= 0 || (m->hm_X == gx && m->hm_Y == gy && m->hm_Width == gw && m->hm_Height == gh);
+}
+
 /* the documented ARexx test (rexxsyslib IsRexxMsg): ln_Name points to "REXX" */
 static int hcIsRexx(const char *n)
 {

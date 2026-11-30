@@ -17,6 +17,9 @@
  * HC_HIDE   take the cursor away. HappyCursor saves the pixels under its cursor and puts them back when it
  *           erases, so: send HC_HIDE and wait for the reply BEFORE you draw into that cell (scrolling,
  *           typing, refresh), then HC_SHOW again. The reply comes within one video frame.
+ *           A HIDE may name the cell it hides in hm_X, hm_Y, hm_Width, hm_Height: then it hides only while that
+ *           cell is the one shown (an app with several panes in one window hides an old pane's cell safely).
+ *           hm_Width 0 hides whatever is shown.
  * HC_GONE   forget this window. Send it before CloseWindow(). A window that closes without it is dropped on
  *           the next frame, but do not rely on that.
  *
