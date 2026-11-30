@@ -5,7 +5,7 @@ CFG ?= /Users/spot/Code/UP-Term/vtcon/build/vbcc-aos68k.cfg
 HappyCursor: happycursor.o
 	vlink -bamigahunk -x -Bstatic -Cvbcc -nostdlib -s -o $@ happycursor.o
 
-happycursor.o: happycursor.c colnear.h rbwait.h rbstep.h hcmsg.h include/happycursor.h
+happycursor.o: happycursor.c colnear.h rbwait.h rbstep.h hcmsg.h grad.h include/happycursor.h
 	vc +$(CFG) -I$(NDK) -cpu=68000 -O2 -c99 -warn=-1 -dontwarn=79,163,166,167,168,170,306,307,81 -c -o $@ happycursor.c
 
 clean:
@@ -16,5 +16,6 @@ test:
 	cc -O2 -Wall -o test/rbstep_test test/rbstep_test.c && ./test/rbstep_test
 	cc -O2 -Wall -o test/hcmsg_test test/hcmsg_test.c && ./test/hcmsg_test
 	cc -O2 -Wall -o test/colnear_test test/colnear_test.c && ./test/colnear_test
+	cc -O2 -Wall -o test/prefs_test test/prefs_test.c && ./test/prefs_test
 
 .PHONY: clean test

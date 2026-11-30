@@ -1,0 +1,110 @@
+/* host test: the prefs line (hcprefs.h) writes back to the same settings, every word is in HC_TEMPLATE,
+   and the gradient (grad.h) parses, formats and fills the rainbow table as a ring. run: make test */
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#define HC_HOST_TEST
+typedef unsigned char UBYTE; typedef short WORD; typedef unsigned short UWORD;
+typedef int LONG; typedef unsigned int ULONG;   /* 32 bits on the host, as on the Amiga */
+struct Message { int unused; };
+#include "../include/happycursor.h"
+#include "../grad.h"
+#include "../hcprefs.h"
+
+static int bad;
+#define CHECK(c, ...) do { if (!(c)) { bad++; printf("FAIL " __VA_ARGS__); printf("\n"); } } while (0)
+
+/* is KEY a word of HC_TEMPLATE (as ReadArgs would match it)? */
+static int inTemplate(const char *key, int keyed)
+{
+    char t[] = HC_TEMPLATE, *w, *sp;
+    for (w = strtok_r(t, ",", &sp); w; w = strtok_r(NULL, ",", &sp)) {
+        size_t n = strcspn(w, "/");
+        if (n == strlen(key) && !strncmp(w, key, n)) return keyed ? strstr(w, "/K") != NULL : strstr(w, "/S") != NULL;
+    }
+    return 0;
+}
+
+/* a stand-in for ReadArgs over HC_TEMPLATE: KEY=value and switches back into prefs */
+static void readLine(const char *line, struct HcPrefs *p)
+{
+    char buf[400], *w;
+    strcpy(buf, line);
+    memset(p, 0, sizeof *p); p->pen = p->rgb = -1;
+    for (w = strtok(buf, " "); w; w = strtok(NULL, " ")) {
+        char *v = strchr(w, '=');
+        if (v) *v++ = 0;
+        CHECK(inTemplate(w, v != NULL), "word %s not in HC_TEMPLATE as %s", w, v ? "/K" : "/S");
+        if (!v) {
+            if (!strcmp(w, "RAINBOW")) p->rainbow = 1;
+            else if (!strcmp(w, "JUMP")) p->jump = 1;
+            else if (!strcmp(w, "QUIET")) p->quiet = 1;
+        } else if (!strcmp(w, "ON")) p->on = atoi(v);
+        else if (!strcmp(w, "OFF")) p->off = atoi(v);
+        else if (!strcmp(w, "STYLE")) p->style = v[0] == 'B' ? 1 : v[0] == 'L' ? 2 : 3;
+        else if (!strcmp(w, "WIDTH")) p->width = atoi(v);
+        else if (!strcmp(w, "PEN")) p->pen = atoi(v);
+        else if (!strcmp(w, "COLOR")) p->rgb = (LONG)strtol(v + 1, NULL, 16);
+        else if (!strcmp(w, "SPEED")) p->speed = atoi(v);
+        else if (!strcmp(w, "HEIGHT")) p->height = atoi(v);
+        else if (!strcmp(w, "HOP")) p->hop = atoi(v);
+        else if (!strcmp(w, "LEAD")) p->lead = atoi(v);
+        else if (!strcmp(w, "BARS")) p->bars = v[0] == 'J';
+        else if (!strcmp(w, "TYPING")) p->still = v[0] == 'S';
+        else if (!strcmp(w, "GRADIENT")) p->ngrad = gradParse((const UBYTE *)v, p->grad);
+    }
+}
+
+static void roundTrip(const struct HcPrefs *in, const char *name)
+{
+    char line[300];
+    struct HcPrefs out;
+    hcWrite(in, line);
+    readLine(line, &out);
+    CHECK(!memcmp(in, &out, sizeof out), "%s: line \"%s\" reads back different", name, line);
+}
+
+int main(void)
+{
+    struct HcPrefs p = hcDefaults;
+    ULONG st[GRADMAX], tab[GRADLEN];
+    char txt[GRADMAX * 10 + 1], line[300];
+    WORD n, i;
+
+    roundTrip(&p, "defaults");
+    hcWrite(&p, line);
+    CHECK(!strcmp(line, "ON=500 OFF=500 STYLE=BLOCK WIDTH=2 NORAINBOW SPEED=1 NOJUMP HEIGHT=16 HOP=400 LEAD=11 BARS=SCROLL TYPING=JUMP GRADIENT=NONE"),
+          "defaults line: %s", line);
+    p.on = 300, p.off = 700, p.pen = 3, p.rgb = 0x12AB0F, p.style = HCP_UNDERLINE, p.width = 4, p.rainbow = 1, p.speed = 3;
+    p.jump = 1, p.height = 6, p.hop = 240, p.lead = -5, p.bars = 1, p.still = 1, p.quiet = 1;
+    p.ngrad = 3, p.grad[0] = 0x00FF0000, p.grad[1] = (33UL << 24) | 0x00FF00, p.grad[2] = (100UL << 24) | 0x0000FF;
+    roundTrip(&p, "everything set");
+
+    /* gradient text */
+    CHECK(gradParse((const UBYTE *)"NONE", st) == 0, "NONE");
+    CHECK(gradParse((const UBYTE *)"50:00ff00,0:#FF0000", st) == 2 && st[0] == 0xFF0000 && st[1] == ((50UL << 24) | 0xFF00), "sorted parse");
+    gradFormat(st, 2, txt);
+    CHECK(!strcmp(txt, "0:FF0000,50:00FF00"), "format: %s", txt);
+    CHECK(gradParse((const UBYTE *)"101:FF0000", st) < 0, "pos over 100 taken");
+    CHECK(gradParse((const UBYTE *)"5:FF00", st) < 0, "short colour taken");
+    CHECK(gradParse((const UBYTE *)"5:FF0000,5:00FF00", st) < 0, "two stops at one place taken");
+    CHECK(gradParse((const UBYTE *)"5:FF0000,", st) < 0, "trailing comma taken");
+    CHECK(gradParse((const UBYTE *)"0:000000,1:0,2:0,3:0,4:0,5:0,6:0,7:0,8:0,9:0,10:0,11:0,12:0,13:0,14:0,15:0,16:0", st) < 0, "17 stops taken");
+
+    /* table: red at 0, green at 50 %: exact stops, straight blend, and the ring back to red */
+    n = gradParse((const UBYTE *)"0:FF0000,50:00FF00", st);
+    gradTable(st, n, tab);
+    CHECK(tab[0] == 0xFF0000 && tab[96] == 0x00FF00, "stop colours %06X %06X", tab[0], tab[96]);
+    for (i = 0; i < GRADLEN; i++) {   /* the rising gun is 255 * j / 96, the falling one 255 minus that, rounded down */
+        ULONG j = i < 96 ? i : i - 96, up = 255 * j / 96, r = tab[i] >> 16, g = (tab[i] >> 8) & 255;
+        CHECK(i < 96 ? g == up && r == 255 - up : r == up && g == 255 - up, "blend %d: %06X", i, tab[i]);
+        CHECK((tab[i] & 255) == 0, "blue leaks at %d", i);
+    }
+    n = gradParse((const UBYTE *)"40:123456", st);
+    gradTable(st, n, tab);
+    for (i = 0; i < GRADLEN; i++) CHECK(tab[i] == 0x123456, "one stop not solid at %d", i);
+    CHECK(gradIndex(100) == GRADLEN - 1 && gradIndex(50) == 96 && gradIndex(1) == 1, "index");
+
+    printf(bad ? "[ERROR] %d prefs or gradient cases wrong\n" : "[OK] prefs line round trip, gradient table\n", bad);
+    return bad != 0;
+}

@@ -9,3 +9,5 @@ test/rbstep_test
 
 thoughts/spot/
 thoughts/searchable/
+test/prefs_test
+HappyCursorPrefs

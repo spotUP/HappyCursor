@@ -70,9 +70,13 @@ struct Cfg {
     WORD still;               /* TYPING=STILL: no hop while typing or output arrives */
     WORD quiet;               /* QUIET: the running copy writes no warning to the shell either */
     WORD gadgets;             /* GADGETS=ON: our cursor in the active Intuition string gadget */
+    WORD ngrad, ggen;         /* GRADIENT: stops (0 = built-in rainbow, -1 in a CLI run: not given); ggen counts changes */
+    ULONG grad[GRADMAX];      /* (pos << 24) | 0xRRGGBB, grad.h */
 };
 struct HappyPort { struct MsgPort mp; struct Cfg cfg; };
 #define CFGEND(f) ((LONG)((char *)&((struct Cfg *)0)->f - (char *)0) + (LONG)sizeof(((struct Cfg *)0)->f))   /* byte after field f */
+/* fields after still only where the running copy's port has them (SW-8d, hcCfgFits); pri: its ln_Pri */
+#define FITS(pri, f) hcCfgFits(pri, CFGEND(still), CFGEND(f))
 
 struct Rec {
     struct Unit *unit;
@@ -111,7 +115,7 @@ static const char usage[] =
     "HappyCursor RATE=<ms> ON=<ms> OFF=<ms> PEN=<n> COLOR=#RRGGBB|<n>|NONE\n"
     "  STYLE=BLOCK|LINE|UNDERLINE WIDTH=<px> RAINBOW NORAINBOW SPEED=<ticks>\n"
     "  JUMP NOJUMP HEIGHT=<px> HOP=<ms> LEAD=<px> BARS=SCROLL|JUMP TYPING=JUMP|STILL QUIET\n"
-    "  GADGETS=ON|OFF QUIT\n";
+    "  GADGETS=ON|OFF GRADIENT=<pct>:RRGGBB,...|NONE QUIT  (defaults from ENV:" HC_PREFSNAME ")\n";
 static struct SignalSemaphore sem;
 static struct Rec recs[MAXUNITS];
 static BeginIOFn oldBeginIO;
@@ -128,7 +132,7 @@ static WORD pendX, pendY, pendW, pendH;
 /* TYPING=STILL: 600 ms on the ground after a write (owner: one frame was shorter than the gap between keys) */
 #define STILLHOLD 30
 #define LEAD 11   /* low resolution pixels the copper starts left of the cursor; measured on the rig (FS-UAE AGA 640x256), see README, RAINBOW */
-static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 1, 0, 16, 40, LEAD, BARS_SCROLL, 1, 0, 1 };
+static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 1, 0, 16, 40, LEAD, BARS_SCROLL, 1, 0, 1, 0 };
 static UBYTE isChild;
 static struct Device *libCon;         /* the device our own OpenDevice gave: CloseDevice needs it back */
 /* rainbow state: one screen, one pen, one cursor at a time */
@@ -165,6 +169,11 @@ static UBYTE quiet;                 /* QUIET: this CLI run prints nothing */
 static void say(const char *s);
 static int hasQuiet(UBYTE *s);
 static int hcCfgFits(LONG pri, LONG old, LONG end);
+static LONG toCfg(LONG *a, struct Cfg *c);
+static int merge(struct Cfg *t, struct Cfg *c, LONG pri);
+static LONG readPrefs(struct Cfg *pc);
+static UBYTE pline[400];            /* ENV:HappyCursor.prefs */
+#define NOTGIVEN { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1, 0, -1, -1 }   /* 0 / -2 / -1 / 0x7fff: not given */
 
 LONG entry(void)
 {
@@ -176,87 +185,33 @@ LONG entry(void)
     if (!me->pr_CLI) {
         struct WBStartup *wb = NULL;
         if (!isChild) { WaitPort(&me->pr_MsgPort); wb = (struct WBStartup *)GetMsg(&me->pr_MsgPort); }
-        if (!FindPort(PORTNAME)) run();
+        if (!FindPort(PORTNAME)) { struct Cfg pc = NOTGIVEN; quiet = 1; readPrefs(&pc); merge(&cfg, &pc, (LONG)sizeof(cfg)); run(); }
         CloseLibrary((struct Library *)DOSBase);
         if (wb) { Forbid(); ReplyMsg((struct Message *)wb); }
         return 0;
     } else {
-        /* 0 RATE 1 ON 2 OFF 3 COLOR 4 STYLE 5 WIDTH 6 RAINBOW 7 NORAINBOW 8 SPEED 9 QUIT
-           10 JUMP 11 NOJUMP 12 HEIGHT 13 HOP 14 LEAD 15 BARS 16 TYPING 17 PEN 18 QUIET 19 GADGETS */
-        LONG a[20] = { 0 };
-        struct RDArgs *rd = ReadArgs("RATE/K/N,ON/K/N,OFF/K/N,COLOR/K,STYLE/K,WIDTH/K/N,RAINBOW/S,NORAINBOW/S,SPEED/K/N,QUIT/S,"
-                                     "JUMP/S,NOJUMP/S,HEIGHT/K/N,HOP/K/N,LEAD/K/N,BARS/K,TYPING/K,PEN/K/N,QUIET/S,GADGETS/K", a, NULL);
-        struct Cfg c = { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1, 0, -1 };   /* 0 / -2 / -1 / 0x7fff: not given */
+        LONG a[HC_NARGS] = { 0 };
+        struct RDArgs *rd = ReadArgs(HC_TEMPLATE, a, NULL);
+        struct Cfg c = NOTGIVEN, pc = NOTGIVEN;
         struct HappyPort *bp;
-        UBYTE old = 0;   /* GADGETS given to a running copy that predates it */
+        UBYTE old = 0;   /* a word given to a running copy that predates it */
         quiet = rd ? a[18] != 0 : hasQuiet((UBYTE *)GetArgStr());   /* a bad line still honours QUIET */
+        if (readPrefs(&pc)) quiet = 1;   /* the prefs line first; the CLI words go on top of it */
         if (!rd) { if (!quiet) { PrintFault(IoErr(), "HappyCursor"); PutStr(usage); } CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
-        if (a[0]) c.on = c.off = ms2t((LONG *)a[0]);
-        if (a[1]) c.on = ms2t((LONG *)a[1]);
-        if (a[2]) c.off = ms2t((LONG *)a[2]);
-        if (a[3] && !parseColor((UBYTE *)a[3], &c)) rc = RETURN_ERROR;
-        if (a[17]) { LONG v = *(LONG *)a[17]; if (v < 0 || v > 255) rc = RETURN_ERROR; else c.color = (WORD)v; }
-        /* a cursor colour is what RAINBOW overrides: asking for one turns RAINBOW off, unless RAINBOW is asked for too */
-        if ((a[3] || a[17]) && c.rainbow < 0) c.rainbow = 0;
-        if (a[4]) {
-            UBYTE *s = (UBYTE *)a[4];
-            c.style = (s[0] | 32) == 'b' ? BLOCK : (s[0] | 32) == 'l' ? LINE : (s[0] | 32) == 'u' ? UNDERLINE : -1;
-            if (c.style < 0) rc = RETURN_ERROR;
-        }
-        if (a[5]) c.width = (WORD)*(LONG *)a[5];
-        if (a[6]) c.rainbow = 1;
-        if (a[7]) c.rainbow = 0;
-        if (a[8]) c.speed = (WORD)*(LONG *)a[8];
-        if (a[10]) c.jump = 1;
-        if (a[11]) c.jump = 0;
-        if (a[12]) c.height = (WORD)*(LONG *)a[12];
-        if (a[13]) c.hop = ms2t((LONG *)a[13]) << 1;   /* owner 2026-11-30: hop and rainbow half as fast, so one hop takes 2x HOP */
-        if (a[14]) c.lead = (WORD)*(LONG *)a[14];
-        if (a[15]) {
-            UBYTE *s = (UBYTE *)a[15];
-            c.bars = (s[0] | 32) == 's' ? BARS_SCROLL : (s[0] | 32) == 'j' ? BARS_JUMP : -1;
-            if (c.bars < 0) rc = RETURN_ERROR;
-        }
-        if (a[16]) {
-            UBYTE *s = (UBYTE *)a[16];
-            c.still = (s[0] | 32) == 's' ? 1 : (s[0] | 32) == 'j' ? 0 : -1;
-            if (c.still < 0) rc = RETURN_ERROR;
-        }
-        if (a[19]) {
-            UBYTE *s = (UBYTE *)a[19];
-            c.gadgets = (s[0] | 32) != 'o' ? -1 : (s[1] | 32) == 'n' ? 1 : (s[1] | 32) == 'f' ? 0 : -1;   /* ON / OFF */
-            if (c.gadgets < 0) rc = RETURN_ERROR;
-        }
-        if (rc) { say("HappyCursor: bad PEN, COLOR, STYLE, BARS, TYPING or GADGETS\n"); say(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
+        rc = toCfg(a, &c);
+        if (rc) { say("HappyCursor: bad PEN, COLOR, STYLE, BARS, TYPING, GADGETS or GRADIENT\n"); say(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
         Forbid();
         bp = (struct HappyPort *)FindPort(PORTNAME);
         if (bp && a[9]) Signal(bp->mp.mp_SigTask, SIGBREAKF_CTRL_C);
         else {
             struct Cfg *t = bp ? &bp->cfg : &cfg;   /* update the running one, or the one we start */
-            if (c.on) t->on = c.on;
-            if (c.off) t->off = c.off;
-            if (c.color != -2 || c.rgb != -2) {   /* the colour words given now replace the whole colour setting */
-                t->color = c.color == -2 ? -1 : c.color;
-                t->rgb = c.rgb == -2 ? -1 : c.rgb;
-            }
-            if (c.style) t->style = c.style;
-            if (c.width > 0) t->width = c.width;
-            if (c.rainbow >= 0) t->rainbow = c.rainbow;
-            if (c.speed > 0) t->speed = c.speed;
-            if (c.jump >= 0) t->jump = c.jump;
-            if (c.height >= 0) t->height = c.height;
-            if (c.hop) t->hop = c.hop < 4 ? 4 : c.hop;
-            if (c.lead != 0x7fff) t->lead = c.lead;
-            if (c.bars >= 0) t->bars = c.bars;
-            if (c.still >= 0) t->still = c.still;
-            /* fields after still only where the running copy's port has them (SW-8d, hcCfgFits) */
-#define FITS(f) hcCfgFits(bp ? bp->mp.mp_Node.ln_Pri : (LONG)sizeof(*t), CFGEND(still), CFGEND(f))
-            if (FITS(quiet)) t->quiet = (WORD)quiet;   /* each run says whether the running copy may warn */
-            if (c.gadgets >= 0) { if (FITS(gadgets)) t->gadgets = c.gadgets; else old = 1; }
-#undef FITS
+            LONG pri = bp ? bp->mp.mp_Node.ln_Pri : (LONG)sizeof(*t);
+            merge(t, &pc, pri);   /* prefs words an older running copy lacks are dropped without a word */
+            old = (UBYTE)merge(t, &c, pri);
+            if (FITS(pri, quiet)) t->quiet = (WORD)quiet;   /* each run says whether the running copy may warn */
         }
         Permit();
-        if (old) { say("HappyCursor: the running copy is older and has no GADGETS; QUIT it and run again\n"); rc = RETURN_WARN; }
+        if (old) { say("HappyCursor: the running copy is older and lacks an option given; QUIT it and run again\n"); rc = RETURN_WARN; }
         else if (bp) say(a[9] ? "HappyCursor: stopping\n" : "HappyCursor: running copy updated\n");
         else if (a[9]) { say("HappyCursor: not running\n"); rc = RETURN_WARN; }
         else if (!romConsole()) {
@@ -289,6 +244,7 @@ LONG entry(void)
 #include "rbstep.h"
 #include "hcmsg.h"
 typedef char RecHoldsCodes[HC_NCODE == 8 ? 1 : -1];
+#include "grad.h"
 
 /* COLOR=#RRGGBB | $RRGGBB | 0xRRGGBB | <pen> (same as PEN) | NONE (back to the default) */
 static LONG parseColor(UBYTE *s, struct Cfg *c)
@@ -306,6 +262,101 @@ static LONG parseColor(UBYTE *s, struct Cfg *c)
     if (n != 6) return 0;
     c->rgb = v;
     return 1;
+}
+
+/* ReadArgs results (HC_TEMPLATE) to a Cfg of "given" words; returns RETURN_ERROR on a bad value */
+static LONG toCfg(LONG *a, struct Cfg *c)
+{
+    LONG rc = RETURN_OK;
+    if (a[0]) c->on = c->off = ms2t((LONG *)a[0]);
+    if (a[1]) c->on = ms2t((LONG *)a[1]);
+    if (a[2]) c->off = ms2t((LONG *)a[2]);
+    if (a[3] && !parseColor((UBYTE *)a[3], c)) rc = RETURN_ERROR;
+    if (a[17]) { LONG v = *(LONG *)a[17]; if (v < 0 || v > 255) rc = RETURN_ERROR; else c->color = (WORD)v; }
+    /* a cursor colour is what RAINBOW overrides: asking for one turns RAINBOW off, unless RAINBOW is asked for too */
+    if ((a[3] || a[17]) && c->rainbow < 0) c->rainbow = 0;
+    if (a[4]) {
+        UBYTE *s = (UBYTE *)a[4];
+        c->style = (s[0] | 32) == 'b' ? BLOCK : (s[0] | 32) == 'l' ? LINE : (s[0] | 32) == 'u' ? UNDERLINE : -1;
+        if (c->style < 0) rc = RETURN_ERROR;
+    }
+    if (a[5]) c->width = (WORD)*(LONG *)a[5];
+    if (a[6]) c->rainbow = 1;
+    if (a[7]) c->rainbow = 0;
+    if (a[8]) c->speed = (WORD)*(LONG *)a[8];
+    if (a[10]) c->jump = 1;
+    if (a[11]) c->jump = 0;
+    if (a[12]) c->height = (WORD)*(LONG *)a[12];
+    if (a[13]) c->hop = ms2t((LONG *)a[13]) << 1;   /* owner 2026-11-30: hop and rainbow half as fast, so one hop takes 2x HOP */
+    if (a[14]) c->lead = (WORD)*(LONG *)a[14];
+    if (a[15]) {
+        UBYTE *s = (UBYTE *)a[15];
+        c->bars = (s[0] | 32) == 's' ? BARS_SCROLL : (s[0] | 32) == 'j' ? BARS_JUMP : -1;
+        if (c->bars < 0) rc = RETURN_ERROR;
+    }
+    if (a[16]) {
+        UBYTE *s = (UBYTE *)a[16];
+        c->still = (s[0] | 32) == 's' ? 1 : (s[0] | 32) == 'j' ? 0 : -1;
+        if (c->still < 0) rc = RETURN_ERROR;
+    }
+    if (a[19]) {
+        UBYTE *s = (UBYTE *)a[19];
+        c->gadgets = (s[0] | 32) != 'o' ? -1 : (s[1] | 32) == 'n' ? 1 : (s[1] | 32) == 'f' ? 0 : -1;   /* ON / OFF */
+        if (c->gadgets < 0) rc = RETURN_ERROR;
+    }
+    if (a[20] && (c->ngrad = gradParse((UBYTE *)a[20], c->grad)) < 0) rc = RETURN_ERROR;
+    return rc;
+}
+
+/* ENV:HappyCursor.prefs through HC_TEMPLATE into pc; a bad line is ignored whole; returns its QUIET */
+static LONG readPrefs(struct Cfg *pc)
+{
+    LONG pa[HC_NARGS] = { 0 }, n, q = 0;
+    struct RDArgs *pr;
+    if ((n = GetVar(HC_PREFSNAME, pline, sizeof pline - 1, GVF_GLOBAL_ONLY)) <= 0 || !(pr = AllocDosObject(DOS_RDARGS, NULL))) return 0;
+    pline[n] = '\n';
+    pr->RDA_Source.CS_Buffer = pline, pr->RDA_Source.CS_Length = n + 1, pr->RDA_Flags |= RDAF_NOPROMPT;
+    if (ReadArgs(HC_TEMPLATE, pa, pr)) {
+        q = pa[18] != 0;
+        if (toCfg(pa, pc)) { struct Cfg z = NOTGIVEN; *pc = z; n = 0; }
+        FreeArgs(pr);
+    } else n = 0;
+    if (!n && !q && !quiet) say("HappyCursor: ENV:" HC_PREFSNAME " is not valid, ignored\n");
+    FreeDosObject(DOS_RDARGS, pr);
+    return q;
+}
+
+/* the words given in c into t (under Forbid when t is the running copy's, pri: its ln_Pri); returns 1 when a
+   word was given that an older running copy has no field for */
+static int merge(struct Cfg *t, struct Cfg *c, LONG pri)
+{
+    WORD i;
+    int old = 0;
+    if (c->on) t->on = c->on;
+    if (c->off) t->off = c->off;
+    if (c->color != -2 || c->rgb != -2) {   /* the colour words given now replace the whole colour setting */
+        t->color = c->color == -2 ? -1 : c->color;
+        t->rgb = c->rgb == -2 ? -1 : c->rgb;
+    }
+    if (c->style) t->style = c->style;
+    if (c->width > 0) t->width = c->width;
+    if (c->rainbow >= 0) t->rainbow = c->rainbow;
+    if (c->speed > 0) t->speed = c->speed;
+    if (c->jump >= 0) t->jump = c->jump;
+    if (c->height >= 0) t->height = c->height;
+    if (c->hop) t->hop = c->hop < 4 ? 4 : c->hop;
+    if (c->lead != 0x7fff) t->lead = c->lead;
+    if (c->bars >= 0) t->bars = c->bars;
+    if (c->still >= 0) t->still = c->still;
+    if (c->gadgets >= 0) { if (FITS(pri, gadgets)) t->gadgets = c->gadgets; else old = 1; }
+    if (c->ngrad >= 0) {   /* the running copy rebuilds its table when ggen moves */
+        if (!FITS(pri, grad)) old = 1;
+        else {
+            for (i = 0; i < c->ngrad; i++) t->grad[i] = c->grad[i];
+            t->ngrad = c->ngrad, t->ggen++;
+        }
+    }
+    return old;
 }
 
 static struct Rec *find(struct Unit *u, int add)
@@ -913,10 +964,13 @@ static WORD userPen(struct Screen *scr, WORD bg)
 
 /* the colour wheel: 192 positions (6 ramps of 32), 0xRRGGBB, 8 bits per gun */
 #define WHEEL 192
+static ULONG rbTab[GRADLEN];   /* GRADIENT: the rainbow as built from the stops */
+static WORD rbGrad;            /* rbTab is in use */
 static ULONG hue(WORD p)
 {
     UWORD f, v, u, r, g, b;
     while (p >= WHEEL) p -= WHEEL;
+    if (rbGrad) return rbTab[p];
     f = p & 31; v = f * 8 + (f >> 2); u = 255 - v;   /* 0..255 exactly */
     switch (p >> 5) {
     case 0: r = 255; g = v; b = 0; break;
@@ -1489,7 +1543,7 @@ static void run(void)
     struct Device *con;
     struct Rec *r;
     struct Unit *libUnit;
-    WORD t = 0, warned = 0, d, n, lead = cfg.lead;
+    WORD t = 0, warned = 0, d, n, lead = cfg.lead, ggen = 0;
     ULONG vb;
 
     GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 39);
@@ -1535,8 +1589,9 @@ static void run(void)
         if (d < 1) d = 1; else if (d > 10) d = 10;
         ObtainSemaphore(&sem);
         Forbid(); cfg = bp->cfg; Permit();   /* a second run may have changed it */
-        if (cfg.lead != lead) {   /* a new LEAD only reaches the copper list through draw(): redraw now */
+        if (cfg.lead != lead || cfg.ggen != ggen) {   /* a new LEAD or GRADIENT only reaches the copper list through draw(): redraw now */
             lead = cfg.lead;
+            if (cfg.ggen != ggen) { ggen = cfg.ggen; rbGrad = cfg.ngrad; if (rbGrad) gradTable(cfg.grad, cfg.ngrad, rbTab); }
             for (r = recs; r < recs + MAXUNITS; r++) if (r->unit) erase(r);
         }
         t += d;
