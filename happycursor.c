@@ -509,9 +509,13 @@ static void colorWarn(struct Rec *r)
     if (fbPen < 0) for (q = ", using the stock cursor pen\n"; *q; ) *p++ = *q++;
     else {
         for (q = ", using pen "; *q; ) *p++ = *q++;
-        if (fbPen >= 100) *p++ = '0' + fbPen / 100;
-        if (fbPen >= 10) *p++ = '0' + fbPen / 10 % 10;
-        *p++ = '0' + fbPen % 10; *p++ = '\n';
+        /* digits by subtraction: a 68000 build links no __divs/__divu */
+        WORD n = fbPen, h = 0, d = 0;
+        while (n >= 100) { n -= 100; h++; }
+        while (n >= 10) { n -= 10; d++; }
+        if (h) *p++ = '0' + h;
+        if (h || d) *p++ = '0' + d;
+        *p++ = '0' + n; *p++ = '\n';
     }
     conWrite(r, m, p - m);
 }
