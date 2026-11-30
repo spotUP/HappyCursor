@@ -44,7 +44,7 @@ static void readLine(const char *line, struct HcPrefs *p)
         else if (!strcmp(w, "STYLE")) p->style = v[0] == 'B' ? 1 : v[0] == 'L' ? 2 : 3;
         else if (!strcmp(w, "WIDTH")) p->width = atoi(v);
         else if (!strcmp(w, "PEN")) p->pen = atoi(v);
-        else if (!strcmp(w, "COLOR")) p->rgb = (LONG)strtol(v + 1, NULL, 16);
+        else if (!strcmp(w, "COLOR")) p->rgb = strcmp(v, "NONE") ? (LONG)strtol(v + 1, NULL, 16) : -1, p->pen = strcmp(v, "NONE") ? p->pen : -1;
         else if (!strcmp(w, "SPEED")) p->speed = atoi(v);
         else if (!strcmp(w, "HEIGHT")) p->height = atoi(v);
         else if (!strcmp(w, "HOP")) p->hop = atoi(v);
@@ -73,7 +73,7 @@ int main(void)
 
     roundTrip(&p, "defaults");
     hcWrite(&p, line);
-    CHECK(!strcmp(line, "ON=500 OFF=500 STYLE=BLOCK WIDTH=2 NORAINBOW SPEED=1 NOJUMP HEIGHT=16 HOP=400 LEAD=11 BARS=SCROLL TYPING=JUMP GRADIENT=NONE"),
+    CHECK(!strcmp(line, "ON=500 OFF=500 STYLE=BLOCK WIDTH=2 COLOR=NONE NORAINBOW SPEED=1 NOJUMP HEIGHT=16 HOP=400 LEAD=11 BARS=SCROLL TYPING=JUMP GRADIENT=NONE"),
           "defaults line: %s", line);
     p.on = 300, p.off = 700, p.pen = 3, p.rgb = 0x12AB0F, p.style = HCP_UNDERLINE, p.width = 4, p.rainbow = 1, p.speed = 3;
     p.jump = 1, p.height = 6, p.hop = 240, p.lead = -5, p.bars = 1, p.still = 1, p.quiet = 1;

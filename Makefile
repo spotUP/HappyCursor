@@ -18,4 +18,9 @@ test:
 	cc -O2 -Wall -o test/colnear_test test/colnear_test.c && ./test/colnear_test
 	cc -O2 -Wall -o test/prefs_test test/prefs_test.c && ./test/prefs_test
 
+# MUI prefs editor (bebbo gcc + libnix, up-mcc classes opened by name at run time; only the header is needed here)
+UPMCC ?= $(HOME)/Code/MusicPlayer/third_party/up-mcc
+AGCC ?= $(HOME)/opt/amiga/bin/m68k-amigaos-gcc
+HappyCursorPrefs: HappyCursorPrefs.c grad.h hcprefs.h include/happycursor.h
+	$(AGCC) -m68020 -mcrt=nix20 -fomit-frame-pointer -O2 -Wall -I$(UPMCC)/include -o $@ HappyCursorPrefs.c -lmui -lamiga
 .PHONY: clean test

@@ -49,6 +49,7 @@ static WORD hcWrite(const struct HcPrefs *p, char *out)
     o = hcWord(o, " WIDTH="), o = hcNum(o, p->width);
     if (p->pen >= 0) o = hcWord(o, " PEN="), o = hcNum(o, p->pen);
     if (p->rgb >= 0) { WORD k; o = hcWord(o, " COLOR=#"); for (k = 20; k >= 0; k -= 4) *o++ = "0123456789ABCDEF"[(p->rgb >> k) & 15]; }
+    if (p->pen < 0 && p->rgb < 0) o = hcWord(o, " COLOR=NONE");   /* clears a colour the running copy holds */
     o = hcWord(o, p->rainbow ? " RAINBOW" : " NORAINBOW");
     o = hcWord(o, " SPEED="), o = hcNum(o, p->speed);
     o = hcWord(o, p->jump ? " JUMP" : " NOJUMP");
