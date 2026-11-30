@@ -304,12 +304,7 @@ static ULONG penRgb(struct ColorMap *cm, LONG pen)
     GetRGB32(cm, (ULONG)pen, 1, c);
     return (c[0] >> 8 & 0xff0000) | (c[1] >> 16 & 0xff00) | c[2] >> 24;
 }
-static LONG dist(ULONG a, ULONG b)
-{
-    LONG r = (LONG)(a >> 16 & 0xff) - (LONG)(b >> 16 & 0xff), g = (LONG)(a >> 8 & 0xff) - (LONG)(b >> 8 & 0xff),
-         l = (LONG)(a & 0xff) - (LONG)(b & 0xff);
-    return r * r + g * g + l * l;
-}
+#include "colnear.h"
 
 static void dropSave(struct Rec *r)
 {
@@ -521,7 +516,7 @@ static void obRelease(void)
 
 /* the cursor's pen without RAINBOW. A planar screen takes PEN, an RTG screen COLOR; either one alone serves both.
    COLOR goes through ObtainBestPen: a free pen set to exactly that colour, else a shared pen close to it, else
-   (none within GUI precision) the stock pen below, with one warning per screen and colour. No pen's
+   (none passes colNear in colnear.h) the stock pen below, with one warning per screen and colour. No pen's
    colour is ever changed, so no other UI in that pen is repainted. Neither given: the stock cursor's own pen,
    the background with every plane flipped */
 static WORD userPen(struct Screen *scr, WORD bg)
@@ -531,12 +526,17 @@ static WORD userPen(struct Screen *scr, WORD bg)
     if (cfg.color >= 0 && (!rtg || cfg.rgb < 0)) return cfg.color & (n - 1);
     if (cfg.rgb >= 0) {
         if (obScr != scr || obRgb != cfg.rgb) {
-            /* GUI tolerance and FailIfBad: a far shared pen (orange became lime on a full 16-pen Workbench) is worse
-               than the stock cursor pen; -1 is cached in obPen like a good pen, so it is not retried every frame */
-            struct TagItem tags[] = { { OBP_Precision, (ULONG)PRECISION_GUI }, { OBP_FailIfBad, TRUE }, { TAG_DONE, 0 } };
+            /* default (IMAGE) precision: a free pen is taken and set exactly before a far shared one. Whatever comes
+               back is judged by colNear, not by the ROM's tolerance (PRECISION_GUI + FailIfBad gave lime for orange
+               on a full 16-pen Workbench); a far pen is released and the stock cursor pen used. -1 is cached in obPen
+               like a good pen, so it is not retried every frame */
+            struct TagItem tags[] = { { TAG_DONE, 0 } };
             obRelease();
             obPen = (WORD)ObtainBestPenA(scr->ViewPort.ColorMap, ((cfg.rgb >> 16) & 255) * 0x01010101UL,
                                          ((cfg.rgb >> 8) & 255) * 0x01010101UL, (cfg.rgb & 255) * 0x01010101UL, tags);
+            if (obPen >= 0 && !colNear((ULONG)cfg.rgb, penRgb(scr->ViewPort.ColorMap, obPen))) {
+                ReleasePen(scr->ViewPort.ColorMap, obPen); obPen = -1;
+            }
             obScr = scr; obRgb = cfg.rgb;
             if (obPen < 0 && (fbScr != scr || fbRgb != cfg.rgb)) { fbScr = scr; fbRgb = cfg.rgb; fbWarn = 1; }
         }
