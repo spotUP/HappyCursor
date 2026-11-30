@@ -66,7 +66,7 @@ All times are in milliseconds, rounded down to 20 ms steps (minimum 20). Full de
 
 ## Planar and RTG screens
 
-- Planar screens (OCS, ECS, AGA): `PEN` is used first; with only `COLOR=#RRGGBB` a close pen comes from `ObtainBestPen`; with none close (a full palette) the stock cursor pen is used and one warning names the screen.
+- Planar screens (OCS, ECS, AGA): `PEN` is used first; with only `COLOR=#RRGGBB` a close pen comes from `ObtainBestPen`; with none close (a full palette) the pen nearest that colour among those that stand out from the background is used (the stock cursor pen if none does), and one warning names the screen and the pen.
 - RTG screens: `COLOR=#RRGGBB` is used first, through `ObtainBestPen`; with only `PEN` that pen is used.
 - With neither, the cursor is the inverse of the background pen, like the stock cursor.
 - RAINBOW works on native chipset screens only. On RTG the cursor stays plain and one message goes to the shell.

@@ -1,4 +1,5 @@
-/* host test: COLOR rejects a far pen (orange #FF8800 never takes rig 32's lime 9ECE6A) and keeps a close one.
+/* host test: COLOR rejects a far pen (orange #FF8800 never takes rig 32's lime 9ECE6A as "close") and keeps a close
+   one; with none close it falls back to the nearest pen visible on the background, not the stock pen.
    run: make test */
 #include <stdio.h>
 typedef unsigned int ULONG;
@@ -23,6 +24,13 @@ int main(void)
     want(0xFF8800, 0xDF8E1D, 1);     /* a theme orange-yellow: 1901 */
     want(0x7AA2F7, 0x7AA2F7, 1);
     want(0x000000, 0xFFFFFF, 0);
-    printf(bad ? "[ERROR] %d COLOR closeness cases wrong\n" : "[OK] COLOR takes close pens only, never lime for orange\n", bad);
+    {   /* no close pen: the nearest visible one, never the near-black stock pen 15 */
+        static const ULONG flat[] = { 0x1A1B26, 0x1F2130, 0x0E0E14, 0x3E4254 };
+        int pk = colVisible(0xFF8800, wb[0], wb, 16);
+        if (pk < 0 || pk == 15 || dist(wb[pk], wb[0]) < COLVIS) { bad++; printf("FAIL contrast pick %d\n", pk); }
+        else printf("[INFO] #FF8800 on 1A1B26 picks pen %d (%06X)\n", pk, wb[pk]);
+        if (colVisible(0xFF8800, flat[0], flat, 4) != -1) { bad++; printf("FAIL no visible pen must give -1\n"); }
+    }
+    printf(bad ? "[ERROR] %d COLOR closeness cases wrong\n" : "[OK] COLOR takes close pens only, never lime for orange as close; fallback pen visible\n", bad);
     return bad != 0;
 }

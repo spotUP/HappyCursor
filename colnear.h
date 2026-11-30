@@ -10,3 +10,18 @@ static LONG dist(ULONG a, ULONG b)
     return r * r + g * g + l * l;
 }
 static int colNear(ULONG want, ULONG got) { return dist(want, got) <= COLNEAR; }
+
+/* COLOR with no close pen (planar only): the pen nearest want among those that stand out from the background colour
+   bgc, -1 when none does (then the stock pen). No pen's colour is changed, only one is picked. */
+#define COLVIS 12288L /* visible: about 64 or more off per gun on average from bg (3 * 64 * 64); rig 0E0E14 on 1A1B26 is 637 */
+static int colVisible(ULONG want, ULONG bgc, const ULONG *pal, int n)
+{
+    int i, best = -1;
+    LONG bd = 0, d;
+    for (i = 0; i < n; i++) {
+        if (dist(pal[i], bgc) < COLVIS) continue;
+        d = dist(want, pal[i]);
+        if (best < 0 || d < bd) { best = i; bd = d; }
+    }
+    return best;
+}

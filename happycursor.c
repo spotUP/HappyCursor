@@ -121,6 +121,8 @@ static LONG obRgb;
 static struct Screen *fbScr;        /* COLOR: the last screen and colour that fell back to the stock pen, warned once */
 static LONG fbRgb = -1;
 static UBYTE fbWarn;                /* userPen runs in the patch too: the main loop writes the warning */
+static WORD fbPen = -1;             /* COLOR fallback: the nearest pen visible on the background, -1 = stock pen */
+static ULONG fbPal[256];            /* the screen's pens for colVisible; static, the patch runs on small caller stacks */
 
 static void run(void);
 static LONG romConsole(void);
@@ -504,7 +506,13 @@ static void colorWarn(struct Rec *r)
     for (i = 20; i >= 0; i -= 4) *p++ = hex[(fbRgb >> i) & 15];
     for (q = " has no close pen on "; *q; ) *p++ = *q++;
     for (i = 0; t[i] && i < 40; i++) *p++ = t[i];
-    for (q = ", using the stock cursor pen\n"; *q; ) *p++ = *q++;
+    if (fbPen < 0) for (q = ", using the stock cursor pen\n"; *q; ) *p++ = *q++;
+    else {
+        for (q = ", using pen "; *q; ) *p++ = *q++;
+        if (fbPen >= 100) *p++ = '0' + fbPen / 100;
+        if (fbPen >= 10) *p++ = '0' + fbPen / 10 % 10;
+        *p++ = '0' + fbPen % 10; *p++ = '\n';
+    }
     conWrite(r, m, p - m);
 }
 
@@ -516,7 +524,8 @@ static void obRelease(void)
 
 /* the cursor's pen without RAINBOW. A planar screen takes PEN, an RTG screen COLOR; either one alone serves both.
    COLOR goes through ObtainBestPen: a free pen set to exactly that colour, else a shared pen close to it, else
-   (none passes colNear in colnear.h) the stock pen below, with one warning per screen and colour. No pen's
+   (none passes colNear in colnear.h) on a planar screen the pen nearest it that stands out from the background
+   (colVisible), else the stock pen below, with one warning per screen and colour. No pen's
    colour is ever changed, so no other UI in that pen is repainted. Neither given: the stock cursor's own pen,
    the background with every plane flipped */
 static WORD userPen(struct Screen *scr, WORD bg)
@@ -528,7 +537,7 @@ static WORD userPen(struct Screen *scr, WORD bg)
         if (obScr != scr || obRgb != cfg.rgb) {
             /* default (IMAGE) precision: a free pen is taken and set exactly before a far shared one. Whatever comes
                back is judged by colNear, not by the ROM's tolerance (PRECISION_GUI + FailIfBad gave lime for orange
-               on a full 16-pen Workbench); a far pen is released and the stock cursor pen used. -1 is cached in obPen
+               on a full 16-pen Workbench); a far pen is released and the fallback below used. -1 is cached in obPen
                like a good pen, so it is not retried every frame */
             struct TagItem tags[] = { { TAG_DONE, 0 } };
             obRelease();
@@ -537,10 +546,16 @@ static WORD userPen(struct Screen *scr, WORD bg)
             if (obPen >= 0 && !colNear((ULONG)cfg.rgb, penRgb(scr->ViewPort.ColorMap, obPen))) {
                 ReleasePen(scr->ViewPort.ColorMap, obPen); obPen = -1;
             }
-            obScr = scr; obRgb = cfg.rgb;
+            obScr = scr; obRgb = cfg.rgb; fbPen = -1;
+            if (obPen < 0 && !rtg) {
+                WORD i;
+                for (i = 0; i < n; i++) fbPal[i] = penRgb(scr->ViewPort.ColorMap, i);
+                fbPen = (WORD)colVisible((ULONG)cfg.rgb, fbPal[bg & (n - 1)], fbPal, n);
+            }
             if (obPen < 0 && (fbScr != scr || fbRgb != cfg.rgb)) { fbScr = scr; fbRgb = cfg.rgb; fbWarn = 1; }
         }
         if (obPen >= 0) return obPen;
+        if (fbPen >= 0) return fbPen;
     }
     return (n - 1) ^ bg;
 }
