@@ -318,9 +318,10 @@ static Object *field(const char *s, const char *hint)
     return MUI_NewObject((char *)MUIC_UP_Field, MUIA_String_Contents, (ULONG)s, UPA_Field_Placeholder, (ULONG)hint, MUIA_String_MaxLen, 10UL, TAG_DONE);
 }
 static Object *button(const char *s) { return MUI_NewObject((char *)MUIC_UP_Button, UPA_Button_Caption, (ULONG)s, TAG_DONE); }
+/* cards keep their natural height (weight 0); a page's last child, a Rectangle, takes the spare rows the scroll view hands it */
 static Object *card(const char *title, Object *body)
 {
-    return MUI_NewObject((char *)MUIC_UP_Panel, UPA_Panel_Role, (ULONG)UPV_Panel_Role_Raised, MUIA_Group_Child,
+    return MUI_NewObject((char *)MUIC_UP_Panel, UPA_Panel_Role, (ULONG)UPV_Panel_Role_Raised, MUIA_VertWeight, 0UL, MUIA_Group_Child,
                          (ULONG)MUI_NewObject((char *)MUIC_UP_Text, UPA_Text_Contents, (ULONG)title, UPA_Text_Tone, (ULONG)UPV_Text_Tone_Title, TAG_DONE),
                          MUIA_Group_Child, (ULONG)body, TAG_DONE);
 }
@@ -364,6 +365,7 @@ static Object *build(void)
             text("Hop Time (ms)"), oHop = slider(HCR_HOP, P.hop),
             text("Typing"), oTyping = cycle(typingNames, P.still),
             text("Messages"), oQuiet = check("Quiet", P.quiet), NULL)),
+        MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Rectangle, TAG_DONE),
         TAG_DONE);
 
     st[n].ti_Tag = MUIA_Group_Horiz, st[n++].ti_Data = TRUE;
@@ -379,13 +381,14 @@ static Object *build(void)
     grad = MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
         MUIA_Group_Child, (ULONG)card("Rainbow Colours", MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
             MUIA_Group_Child, (ULONG)(oMode = cycle(gradNames, P.ngrad > 0)), MUIA_Group_Child, (ULONG)row, TAG_DONE)),
-        MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_FillArea, FALSE,
+        MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_FillArea, FALSE, MUIA_VertWeight, 0UL,
             MUIA_Group_Child, (ULONG)card("Stops", MUI_NewObject((char *)MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_FillArea, FALSE,
                 MUIA_Group_Child, (ULONG)listGroup, MUIA_Group_Child, (ULONG)stopButtons, TAG_DONE)),
             MUIA_Group_Child, (ULONG)card("Stop Colour", MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
                 MUIA_Group_Child, (ULONG)(oAdjust = MUI_NewObject((char *)MUIC_UP_Penadjust, UPA_Penadjust_Coloradjust, TRUE, TAG_DONE)),
                 MUIA_Group_Child, (ULONG)form(text("Position (%)"), oPos = slider(0, 100, 0), NULL), TAG_DONE)),
             TAG_DONE),
+        MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Rectangle, TAG_DONE),
         TAG_DONE);
 
     for (i = 0; i < HCP_NFAMILY; i++) {
@@ -401,6 +404,7 @@ static Object *build(void)
             text(hcFamilies[3].label), oPreset[3], text(hcFamilies[4].label), oPreset[4],
             text(hcFamilies[5].label), oPreset[5], text(hcFamilies[6].label), oPreset[6],
             text(hcFamilies[7].label), oPreset[7], NULL)),
+        MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Rectangle, TAG_DONE),
         TAG_DONE);
 
     pages = MUI_NewObject((char *)MUIC_Group, MUIA_Group_PageMode, TRUE, MUIA_Group_Child, (ULONG)presets, MUIA_Group_Child, (ULONG)cursor, MUIA_Group_Child, (ULONG)grad, TAG_DONE);
