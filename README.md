@@ -59,7 +59,7 @@ All times are in milliseconds, rounded down to 20 ms steps (minimum 20). Full de
 | `LEAD=<px>` | Rainbow horizontal fine tuning | 11 |
 | `JUMP` / `NOJUMP` | Hopping cursor on or off | off |
 | `HEIGHT=<px>` | Hop height | 16 |
-| `HOP=<ms>` | Time of one hop (minimum 80); also paces the rainbow, with or without JUMP | 400 |
+| `HOP=<ms>` | Hop pace: one hop takes twice this time (minimum 80); also paces the rainbow, with or without JUMP | 400 |
 | `TYPING=JUMP/STILL` | Keep hopping or rest while typing (STILL stays down until 600 ms after the last key) | JUMP |
 | `QUIET` | Print nothing, not even errors or warnings; return codes stay | |
 | `QUIT` | Stop the running copy | |

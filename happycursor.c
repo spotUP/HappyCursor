@@ -103,7 +103,7 @@ static volatile LONG inPatch;
 /* TYPING=STILL: 600 ms on the ground after a write (owner: one frame was shorter than the gap between keys) */
 #define STILLHOLD 30
 #define LEAD 11   /* low resolution pixels the copper starts left of the cursor; measured on the rig (FS-UAE AGA 640x256), see README, RAINBOW */
-static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 1, 0, 16, 20, LEAD, BARS_SCROLL, 0, 0 };
+static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 1, 0, 16, 40, LEAD, BARS_SCROLL, 0, 0 };
 static UBYTE isChild;
 static struct Device *libCon;         /* the device our own OpenDevice gave: CloseDevice needs it back */
 /* rainbow state: one screen, one pen, one cursor at a time */
@@ -178,7 +178,7 @@ LONG entry(void)
         if (a[10]) c.jump = 1;
         if (a[11]) c.jump = 0;
         if (a[12]) c.height = (WORD)*(LONG *)a[12];
-        if (a[13]) c.hop = ms2t((LONG *)a[13]);
+        if (a[13]) c.hop = ms2t((LONG *)a[13]) << 1;   /* owner 2026-11-30: hop and rainbow half as fast, so one hop takes 2x HOP */
         if (a[14]) c.lead = (WORD)*(LONG *)a[14];
         if (a[15]) {
             UBYTE *s = (UBYTE *)a[15];
