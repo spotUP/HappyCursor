@@ -39,6 +39,8 @@ static void readOnto(const char *line, struct HcPrefs *p)
         if (!v) {
             if (!strcmp(w, "RAINBOW")) p->rainbow = 1;
             else if (!strcmp(w, "JUMP")) p->jump = 1;
+            else if (!strcmp(w, "NORAINBOW")) p->rainbow = 0;
+            else if (!strcmp(w, "NOJUMP")) p->jump = 0;
             else if (!strcmp(w, "QUIET")) p->quiet = 1;
         } else if (!strcmp(w, "ON")) p->on = atoi(v);
         else if (!strcmp(w, "OFF")) p->off = atoi(v);
@@ -65,7 +67,10 @@ static void readLine(const char *line, struct HcPrefs *p)
 static void roundTrip(const struct HcPrefs *in, const char *name)
 {
     char line[300];
-    struct HcPrefs out;
+    struct HcPrefs out, want = *in;
+    int i;
+    for (i = want.ngrad > 0 ? want.ngrad : 0; i < GRADMAX; i++) want.grad[i] = 0; /* stops past ngrad are never written */
+    in = &want;
     hcWrite(in, line);
     readLine(line, &out);
     CHECK(!memcmp(in, &out, sizeof out), "%s: line \"%s\" reads back different", name, line);
@@ -125,7 +130,7 @@ int main(void)
                 CHECK(k < HCP_PRESETMAX, "%s: more than %d presets", hcFamilies[f].label, HCP_PRESETMAX - 1);
                 CHECK(e[k].line != NULL && strlen(e[k].name) <= 20, "%s / %s: no line or name too long", hcFamilies[f].label, e[k].name);
                 if (!e[k].line) continue;
-                if (f > 0) q.style = HCP_UNDERLINE, q.width = 7, q.on = q.off = 1000, q.rgb = 0x123456, q.rainbow = 0, q.speed = 5, q.jump = 0,
+                if (f > 0) q.style = HCP_UNDERLINE, q.width = 7, q.on = q.off = 1000, q.rgb = 0x123456, q.rainbow = 1, q.speed = 5, q.jump = 1,
                            q.height = 20, q.hop = 300, q.still = 1, q.bars = 1, q.ngrad = 2, q.grad[0] = 0x0000FF, q.grad[1] = (50UL << 24) | 0xFFFFFF;
                 {   /* a part preset must change the defaults or a window set otherwise */
                     struct HcPrefs before = q;

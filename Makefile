@@ -11,6 +11,7 @@ happycursor.o: happycursor.c colnear.h rbwait.h rbstep.h hcmsg.h grad.h include/
 clean:
 	rm -f happycursor.o HappyCursor
 
+.PHONY: test
 test:
 	cc -O2 -Wall -o test/rbwait_test test/rbwait_test.c && ./test/rbwait_test
 	cc -O2 -Wall -o test/rbstep_test test/rbstep_test.c && ./test/rbstep_test
