@@ -21,6 +21,7 @@
 #include "include/happycursor.h"
 #include "grad.h"
 #include "hcprefs.h"
+#include "hcpresets.h"
 
 struct Library *MUIMasterBase;
 
@@ -28,17 +29,18 @@ static const char *const styleNames[] = { "Block", "Line", "Underline", NULL };
 static const char *const barsNames[] = { "Scroll", "Jump", NULL };
 static const char *const typingNames[] = { "Jump", "Still", NULL };
 static const char *const gradNames[] = { "Built-in Rainbow", "Custom Gradient", NULL };
-static const char *const tabNames[] = { "Cursor", "Gradient", NULL };
+static const char *const tabNames[] = { "Presets", "Cursor", "Gradient", NULL };
 /* the built-in rainbow as stops, the start point of a custom gradient */
 static const ULONG rainbowStops[] = { 0xFF0000, (17UL << 24) | 0xFFFF00, (33UL << 24) | 0x00FF00, (50UL << 24) | 0x00FFFF,
                                       (67UL << 24) | 0x0000FF, (83UL << 24) | 0xFF00FF };
 #define NSWATCH 24
 
-enum { ID_STOP = 1, ID_COLOR, ID_POS, ID_ADD, ID_REMOVE, ID_UP, ID_DOWN, ID_MODE, ID_SAVE, ID_USE, ID_CANCEL };
+enum { ID_STOP = 1, ID_COLOR, ID_POS, ID_ADD, ID_REMOVE, ID_UP, ID_DOWN, ID_MODE, ID_SAVE, ID_USE, ID_CANCEL, ID_PRESET };   /* ID_PRESET + family */
 
 static struct HcPrefs P;
 static Object *oStyle, *oWidth, *oOn, *oOff, *oPen, *oColor, *oRainbow, *oSpeed, *oBars, *oLead, *oJump, *oHeight, *oHop,
-    *oTyping, *oQuiet, *oMode, *oList, *oAdjust, *oPos, *oSwatch[NSWATCH], *oApp, *oWin;
+    *oTyping, *oQuiet, *oMode, *oList, *oAdjust, *oPos, *oSwatch[NSWATCH], *oPreset[HCP_NFAMILY], *oApp, *oWin;
+static const char *presetNames[HCP_NFAMILY][HCP_PRESETMAX + 1];
 static struct Hook rowHook;
 static char rowText[24];
 
@@ -57,15 +59,15 @@ static LONG hexColor(const char *s)
     return n == 6 ? v : -1;
 }
 
-static void readPrefs(void)
+/* reads a prefs line (n characters, room for two more) into P, on top of what P holds: only the words in the line
+   change P. The prefs file and the presets both come in here. Returns 0 when ReadArgs refuses the line,
+   else 1, plus 2 when the line has GRADIENT. */
+static LONG readLine(char *line, LONG n)
 {
-    static char line[400];
-    LONG a[HC_NARGS], n;
+    LONG a[HC_NARGS], r = 0;
     struct RDArgs *rd;
-    P = hcDefaults;
-    if ((n = GetVar((STRPTR)HC_PREFSNAME, (STRPTR)line, sizeof(line) - 2, GVF_GLOBAL_ONLY)) <= 0) return;
     line[n] = '\n', line[n + 1] = 0;
-    if (!(rd = AllocDosObject(DOS_RDARGS, NULL))) return;
+    if (!(rd = AllocDosObject(DOS_RDARGS, NULL))) return 0;
     rd->RDA_Source.CS_Buffer = (STRPTR)line, rd->RDA_Source.CS_Length = n + 1, rd->RDA_Flags = RDAF_NOPROMPT;
     memset(a, 0, sizeof(a));
     if (ReadArgs((STRPTR)HC_TEMPLATE, a, rd)) {
@@ -91,11 +93,21 @@ static void readPrefs(void)
         if (a[15]) P.bars = (*(char *)a[15] | 32) == 'j';
         if (a[16]) P.still = (*(char *)a[16] | 32) == 's';
         if (a[17]) P.pen = *(LONG *)a[17];
-        P.quiet = a[18] != 0;
-        if (a[19]) { WORD g = gradParse((const UBYTE *)a[19], P.grad); P.ngrad = g < 0 ? 0 : g; }
+        if (a[18]) P.quiet = 1;
+        if (a[19]) { WORD g = gradParse((const UBYTE *)a[19], P.grad); P.ngrad = g < 0 ? 0 : g; r |= 2; }
         FreeArgs(rd);
+        r |= 1;
     }
     FreeDosObject(DOS_RDARGS, rd);
+    return r;
+}
+
+static void readPrefs(void)
+{
+    static char line[400];
+    LONG n;
+    P = hcDefaults;
+    if ((n = GetVar((STRPTR)HC_PREFSNAME, (STRPTR)line, sizeof(line) - 2, GVF_GLOBAL_ONLY)) > 0) readLine(line, n);
 }
 
 static void collect(void)
@@ -240,6 +252,57 @@ static void editStop(ULONG id)
     showStop(i);
 }
 
+/* ---- presets ---- */
+/* the Pen Number and Colour field texts for P (empty: none) */
+static void colourTexts(char *penText, char *colText)
+{
+    penText[0] = colText[0] = 0;
+    if (P.pen >= 0) { char *t = penText; if (P.pen >= 100) *t++ = (char)('0' + P.pen / 100); if (P.pen >= 10) *t++ = (char)('0' + P.pen / 10 % 10); *t++ = (char)('0' + P.pen % 10); *t = 0; }
+    if (P.rgb >= 0) { WORD k; colText[0] = '#'; for (k = 0; k < 6; k++) colText[1 + k] = "0123456789ABCDEF"[(P.rgb >> (20 - 4 * k)) & 15]; colText[7] = 0; }
+}
+
+/* every Cursor gadget from P (the gradient editor redraws through showGradient) */
+static void showPrefs(void)
+{
+    static char penText[8], colText[8];
+    colourTexts(penText, colText);
+#define SETV(o, tag, v) SetAttrs(o, MUIA_NoNotify, TRUE, tag, (ULONG)(v), TAG_DONE)
+    SETV(oStyle, UPA_Cycle_Active, P.style - 1);
+    SETV(oWidth, MUIA_Numeric_Value, P.width);
+    SETV(oOn, MUIA_Numeric_Value, P.on);
+    SETV(oOff, MUIA_Numeric_Value, P.off);
+    SETV(oPen, MUIA_String_Contents, penText);
+    SETV(oColor, MUIA_String_Contents, colText);
+    SETV(oRainbow, MUIA_Selected, P.rainbow != 0);
+    SETV(oSpeed, MUIA_Numeric_Value, P.speed);
+    SETV(oBars, UPA_Cycle_Active, P.bars);
+    SETV(oLead, MUIA_Numeric_Value, P.lead);
+    SETV(oJump, MUIA_Selected, P.jump != 0);
+    SETV(oHeight, MUIA_Numeric_Value, P.height);
+    SETV(oHop, MUIA_Numeric_Value, P.hop);
+    SETV(oTyping, UPA_Cycle_Active, P.still);
+    SETV(oQuiet, MUIA_Selected, P.quiet != 0);
+#undef SETV
+}
+
+/* preset i of family f into the gadgets: the Quick Preset starts from the defaults, the others from the window */
+static void applyPreset(LONG f, LONG i)
+{
+    static char line[320];
+    const char *src = i > 0 && i < HCP_PRESETMAX ? hcFamilies[f].p[i].line : NULL;
+    LONG n = 0, r, quiet;
+    if (!src) return;
+    while (src[n] && n < (LONG)sizeof(line) - 2) line[n] = src[n], n++;
+    collect();
+    quiet = P.quiet;
+    if (f == 0) P = hcDefaults, P.quiet = quiet;   /* QUIET is not part of a look */
+    if (!(r = readLine(line, n))) return;
+    if (f == 0 || (r & 2)) SetAttrs(oMode, MUIA_NoNotify, TRUE, UPA_Cycle_Active, (ULONG)(P.ngrad > 0), TAG_DONE);
+    showPrefs();
+    showGradient(0);
+    showStop(0);
+}
+
 /* ---- layout helpers (as UP-Demo) ---- */
 static Object *text(const char *s) { return MUI_NewObject((char *)MUIC_UP_Text, UPA_Text_Contents, (ULONG)s, TAG_DONE); }
 static Object *slider(LONG lo, LONG hi, LONG v)
@@ -277,30 +340,28 @@ static Object *form(Object *first, ...)
 static Object *build(void)
 {
     static char penText[8], colText[8];
-    Object *tabs, *pages, *cursor, *grad, *row, *stopButtons, *bottom, *listGroup, *bAdd, *bRem, *bUp, *bDown, *bSave, *bUse, *bCancel, *root;
+    Object *tabs, *pages, *presets, *cursor, *grad, *row, *stopButtons, *bottom, *listGroup, *bAdd, *bRem, *bUp, *bDown, *bSave, *bUse, *bCancel, *root;
     struct TagItem st[NSWATCH + 4];
     struct TagItem lt[] = { { UPA_List_RowHook, (ULONG)&rowHook }, { UPA_List_Count, 0 }, { TAG_DONE, 0 } };
     WORD i, n = 0;
-    penText[0] = colText[0] = 0;
-    if (P.pen >= 0) { char *t = penText; if (P.pen >= 100) *t++ = (char)('0' + P.pen / 100); if (P.pen >= 10) *t++ = (char)('0' + P.pen / 10 % 10); *t++ = (char)('0' + P.pen % 10); *t = 0; }
-    if (P.rgb >= 0) { WORD k; colText[0] = '#'; for (k = 0; k < 6; k++) colText[1 + k] = "0123456789ABCDEF"[(P.rgb >> (20 - 4 * k)) & 15]; colText[7] = 0; }
+    colourTexts(penText, colText);
 
     cursor = MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
         MUIA_Group_Child, (ULONG)card("Cursor", form(
             text("Style"), oStyle = cycle(styleNames, P.style - 1),
-            text("Width"), oWidth = slider(1, 16, P.width),
-            text("On Time (ms)"), oOn = slider(20, 2000, P.on),
-            text("Off Time (ms)"), oOff = slider(20, 2000, P.off),
+            text("Width"), oWidth = slider(HCR_WIDTH, P.width),
+            text("On Time (ms)"), oOn = slider(HCR_TIME, P.on),
+            text("Off Time (ms)"), oOff = slider(HCR_TIME, P.off),
             text("Pen Number"), oPen = field(penText, "Default"),
             text("Colour (#RRGGBB)"), oColor = field(colText, "Default"), NULL)),
         MUIA_Group_Child, (ULONG)card("Rainbow and Jump", form(
             text("Rainbow"), oRainbow = check("Colour bars", P.rainbow),
-            text("Speed"), oSpeed = slider(1, 16, P.speed),
+            text("Speed"), oSpeed = slider(HCR_SPEED, P.speed),
             text("Bars"), oBars = cycle(barsNames, P.bars),
-            text("Lead"), oLead = slider(0, 40, P.lead),
+            text("Lead"), oLead = slider(HCR_LEAD, P.lead),
             text("Jump"), oJump = check("Hop on typing", P.jump),
-            text("Height"), oHeight = slider(0, 64, P.height),
-            text("Hop Time (ms)"), oHop = slider(80, 2000, P.hop),
+            text("Height"), oHeight = slider(HCR_HEIGHT, P.height),
+            text("Hop Time (ms)"), oHop = slider(HCR_HOP, P.hop),
             text("Typing"), oTyping = cycle(typingNames, P.still),
             text("Messages"), oQuiet = check("Quiet", P.quiet), NULL)),
         TAG_DONE);
@@ -326,7 +387,22 @@ static Object *build(void)
             TAG_DONE),
         TAG_DONE);
 
-    pages = MUI_NewObject((char *)MUIC_Group, MUIA_Group_PageMode, TRUE, MUIA_Group_Child, (ULONG)cursor, MUIA_Group_Child, (ULONG)grad, TAG_DONE);
+    for (i = 0; i < HCP_NFAMILY; i++) {
+        WORD k;
+        for (k = 0; k < HCP_PRESETMAX && hcFamilies[i].p[k].name; k++) presetNames[i][k] = hcFamilies[i].p[k].name;
+        presetNames[i][k] = NULL;
+        oPreset[i] = cycle(presetNames[i], 0);
+    }
+    presets = MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
+        MUIA_Group_Child, (ULONG)card("Whole Look", form(text(hcFamilies[0].label), oPreset[0], NULL)),
+        MUIA_Group_Child, (ULONG)card("One Part at a Time", form(
+            text(hcFamilies[1].label), oPreset[1], text(hcFamilies[2].label), oPreset[2],
+            text(hcFamilies[3].label), oPreset[3], text(hcFamilies[4].label), oPreset[4],
+            text(hcFamilies[5].label), oPreset[5], text(hcFamilies[6].label), oPreset[6],
+            text(hcFamilies[7].label), oPreset[7], NULL)),
+        TAG_DONE);
+
+    pages = MUI_NewObject((char *)MUIC_Group, MUIA_Group_PageMode, TRUE, MUIA_Group_Child, (ULONG)presets, MUIA_Group_Child, (ULONG)cursor, MUIA_Group_Child, (ULONG)grad, TAG_DONE);
     tabs = MUI_NewObject((char *)MUIC_UP_Tabs, UPA_Tabs_Captions, (ULONG)tabNames, TAG_DONE);
     bottom = MUI_NewObject((char *)MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_FillArea, FALSE, MUIA_Group_Child, (ULONG)(bSave = button("Save")),
                            MUIA_Group_Child, (ULONG)(bUse = button("Use")), MUIA_Group_Child, (ULONG)(bCancel = button("Cancel")), TAG_DONE);
@@ -354,6 +430,7 @@ static Object *build(void)
     RET(bSave, MUIA_Pressed, FALSE, ID_SAVE);
     RET(bUse, MUIA_Pressed, FALSE, ID_USE);
     RET(bCancel, MUIA_Pressed, FALSE, ID_CANCEL);
+    for (i = 0; i < HCP_NFAMILY; i++) RET(oPreset[i], UPA_Cycle_Active, MUIV_EveryTime, ID_PRESET + i);
     return oApp;
 }
 
@@ -375,6 +452,7 @@ int main(void)
             if (id == ID_SAVE || id == ID_USE) { store(id == ID_SAVE); break; }
             if (id == ID_STOP) showStop((LONG)get1(oList, UPA_List_Active));
             else if (id >= ID_COLOR && id <= ID_DOWN) editStop(id);
+            else if (id >= ID_PRESET && id < ID_PRESET + HCP_NFAMILY) applyPreset((LONG)(id - ID_PRESET), (LONG)get1(oPreset[id - ID_PRESET], UPA_Cycle_Active));
             if (sigs && (sigs = Wait(sigs | SIGBREAKF_CTRL_C)) & SIGBREAKF_CTRL_C) break;
         }
         MUI_DisposeObject(oApp);

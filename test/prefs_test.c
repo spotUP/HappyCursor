@@ -10,6 +10,7 @@ struct Message { int unused; };
 #include "../include/happycursor.h"
 #include "../grad.h"
 #include "../hcprefs.h"
+#include "../hcpresets.h"
 
 static int bad;
 #define CHECK(c, ...) do { if (!(c)) { bad++; printf("FAIL " __VA_ARGS__); printf("\n"); } } while (0)
@@ -25,12 +26,12 @@ static int inTemplate(const char *key, int keyed)
     return 0;
 }
 
-/* a stand-in for ReadArgs over HC_TEMPLATE: KEY=value and switches back into prefs */
-static void readLine(const char *line, struct HcPrefs *p)
+/* a stand-in for ReadArgs over HC_TEMPLATE: KEY=value and switches into prefs, on top of what p holds
+   (as readLine in HappyCursorPrefs.c) */
+static void readOnto(const char *line, struct HcPrefs *p)
 {
     char buf[400], *w;
     strcpy(buf, line);
-    memset(p, 0, sizeof *p); p->pen = p->rgb = -1;
     for (w = strtok(buf, " "); w; w = strtok(NULL, " ")) {
         char *v = strchr(w, '=');
         if (v) *v++ = 0;
@@ -51,8 +52,14 @@ static void readLine(const char *line, struct HcPrefs *p)
         else if (!strcmp(w, "LEAD")) p->lead = atoi(v);
         else if (!strcmp(w, "BARS")) p->bars = v[0] == 'J';
         else if (!strcmp(w, "TYPING")) p->still = v[0] == 'S';
-        else if (!strcmp(w, "GRADIENT")) p->ngrad = gradParse((const UBYTE *)v, p->grad);
+        else if (!strcmp(w, "GRADIENT")) { p->ngrad = gradParse((const UBYTE *)v, p->grad); CHECK(p->ngrad >= 0, "GRADIENT=%s refused", v); }
     }
+}
+
+static void readLine(const char *line, struct HcPrefs *p)
+{
+    memset(p, 0, sizeof *p); p->pen = p->rgb = -1;
+    readOnto(line, p);
 }
 
 static void roundTrip(const struct HcPrefs *in, const char *name)
@@ -104,6 +111,40 @@ int main(void)
     gradTable(st, n, tab);
     for (i = 0; i < GRADLEN; i++) CHECK(tab[i] == 0x123456, "one stop not solid at %d", i);
     CHECK(gradIndex(100) == GRADLEN - 1 && gradIndex(50) == 96 && gradIndex(1) == 1, "index");
+
+    /* presets: every line reads with the template words, fits the sliders, changes something, and round-trips */
+    {
+        static const LONG rg[][2] = { { HCR_WIDTH }, { HCR_TIME }, { HCR_SPEED }, { HCR_LEAD }, { HCR_HEIGHT }, { HCR_HOP } };
+        int f, k, count = 0;
+        for (f = 0; f < HCP_NFAMILY; f++) {
+            const struct HcPreset *e = hcFamilies[f].p;
+            CHECK(e[0].name && !strcmp(e[0].name, "Keep Current") && !e[0].line, "%s: entry 0 not Keep Current", hcFamilies[f].label);
+            for (k = 1; e[k].name; k++) {
+                struct HcPrefs q = hcDefaults, d = hcDefaults;
+                char name[80];
+                CHECK(k < HCP_PRESETMAX, "%s: more than %d presets", hcFamilies[f].label, HCP_PRESETMAX - 1);
+                CHECK(e[k].line != NULL && strlen(e[k].name) <= 20, "%s / %s: no line or name too long", hcFamilies[f].label, e[k].name);
+                if (!e[k].line) continue;
+                if (f > 0) q.style = HCP_UNDERLINE, q.width = 7, q.on = q.off = 1000, q.rgb = 0x123456, q.rainbow = 0, q.speed = 5, q.jump = 0,
+                           q.height = 20, q.hop = 300, q.still = 1, q.bars = 1, q.ngrad = 2, q.grad[0] = 0x0000FF, q.grad[1] = (50UL << 24) | 0xFFFFFF;
+                {   /* a part preset must change the defaults or a window set otherwise */
+                    struct HcPrefs before = q;
+                    readOnto(e[k].line, &q);
+                    readOnto(e[k].line, &d);
+                    CHECK(f == 0 || memcmp(&before, &q, sizeof q) || memcmp(&hcDefaults, &d, sizeof d), "%s / %s changes nothing", hcFamilies[f].label, e[k].name);
+                    if (f > 0) roundTrip(&d, e[k].name);
+                }
+                CHECK(q.width >= rg[0][0] && q.width <= rg[0][1] && q.on >= rg[1][0] && q.on <= rg[1][1] && q.off >= rg[1][0] && q.off <= rg[1][1]
+                      && q.speed >= rg[2][0] && q.speed <= rg[2][1] && q.lead >= rg[3][0] && q.lead <= rg[3][1]
+                      && q.height >= rg[4][0] && q.height <= rg[4][1] && q.hop >= rg[5][0] && q.hop <= rg[5][1],
+                      "%s / %s: a value is outside its slider", hcFamilies[f].label, e[k].name);
+                snprintf(name, sizeof name, "preset %s / %s", hcFamilies[f].label, e[k].name);
+                roundTrip(&q, name);
+                count++;
+            }
+        }
+        printf("[INFO] %d presets in %d families\n", count, HCP_NFAMILY);
+    }
 
     printf(bad ? "[ERROR] %d prefs or gradient cases wrong\n" : "[OK] prefs line round trip, gradient table\n", bad);
     return bad != 0;
