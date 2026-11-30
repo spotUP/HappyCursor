@@ -64,6 +64,7 @@ struct Cfg {
     WORD lead;                /* lores pixels the rainbow wait sits left of the cursor */
     WORD bars;                /* RAINBOW bars: BARS_SCROLL ping-pong, BARS_JUMP ride with the hopping cursor */
     WORD still;               /* TYPING=STILL: no hop while typing or output arrives */
+    WORD quiet;               /* QUIET: the running copy writes no warning to the shell either */
 };
 struct HappyPort { struct MsgPort mp; struct Cfg cfg; };
 
@@ -73,7 +74,7 @@ struct Rec {
     UBYTE appOn;                     /* the program wants a cursor */
     UBYTE conShown;                  /* the console's own cursor is visible */
     UBYTE drawn, rb;                 /* our cursor is on screen; drawn in the rainbow pen */
-    UBYTE typed;                     /* a write came since the last frame (TYPING=STILL) */
+    UBYTE typed;                     /* TYPING=STILL: ticks left on the ground after the last write */
     WORD param, hold;
     WORD x0, y0, x1, y1, winW, winH, pen;
     WORD cy;                         /* top of the cursor's own cell: a hop lifts y0 above it */
@@ -92,15 +93,17 @@ typedef BPTR (*CloseFn)(__reg("a1") struct IORequest *, __reg("a6") struct Devic
 static const char usage[] =
     "HappyCursor RATE=<ms> ON=<ms> OFF=<ms> PEN=<n> COLOR=#RRGGBB|<n>|NONE\n"
     "  STYLE=BLOCK|LINE|UNDERLINE WIDTH=<px> RAINBOW NORAINBOW SPEED=<ticks>\n"
-    "  JUMP NOJUMP HEIGHT=<px> HOP=<ms> LEAD=<px> BARS=SCROLL|JUMP TYPING=JUMP|STILL QUIT\n";
+    "  JUMP NOJUMP HEIGHT=<px> HOP=<ms> LEAD=<px> BARS=SCROLL|JUMP TYPING=JUMP|STILL QUIET QUIT\n";
 static struct SignalSemaphore sem;
 static struct Rec recs[MAXUNITS];
 static BeginIOFn oldBeginIO;
 static CloseFn oldClose;
 static struct IOStdReq *bgreq;
 static volatile LONG inPatch;
+/* TYPING=STILL: 600 ms on the ground after a write (owner: one frame was shorter than the gap between keys) */
+#define STILLHOLD 30
 #define LEAD 11   /* low resolution pixels the copper starts left of the cursor; measured on the rig (FS-UAE AGA 640x256), see README, RAINBOW */
-static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 1, 0, 16, 20, LEAD, BARS_SCROLL, 0 };
+static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 1, 0, 16, 20, LEAD, BARS_SCROLL, 0, 0 };
 static UBYTE isChild;
 static struct Device *libCon;         /* the device our own OpenDevice gave: CloseDevice needs it back */
 /* rainbow state: one screen, one pen, one cursor at a time */
@@ -108,12 +111,16 @@ static struct Screen *rbScr;
 static WORD rbOff, rbK;   /* bars offset in lines; BARS_SCROLL ping-pong phase 0..127 */
 static WORD rbPen = -1, rbShift, rbCount, rbY0 = -1, rbY1, rbBc3, rbH, rbPad;   /* rbH: wait column, rbPad: extra moves for a wide cursor */
 static UBYTE rbExcl;                /* rbPen is ours alone (ObtainPen); else it is the screen's own pen */
+static LONG rbAcc;                  /* rbSteps: hop-scaled ticks toward the next step */
 static WORD jt;                     /* JUMP phase, ticks into the hop */
 static struct UCopList *rbList;
 static UBYTE noCop, rbStale;        /* in the BeginIO patch: no copper rebuild (small caller stacks); one is owed */
 static struct Screen *obScr;        /* COLOR: the pen ObtainBestPen gave on this screen */
 static WORD obPen = -1;
 static LONG obRgb;
+static struct Screen *fbScr;        /* COLOR: the last screen and colour that fell back to the stock pen, warned once */
+static LONG fbRgb = -1;
+static UBYTE fbWarn;                /* userPen runs in the patch too: the main loop writes the warning */
 
 static void run(void);
 static LONG romConsole(void);
@@ -124,6 +131,9 @@ static LONG parseColor(UBYTE *s, struct Cfg *c);
 /* 68000: no 32-bit divide without a library, so count 20 ms steps */
 /* entry() must be the first function: no startup code, so the hunk start is where DOS jumps (ms2t sat here, every run returned 1) */
 static WORD ms2t(LONG *ms);
+static UBYTE quiet;                 /* QUIET: this CLI run prints nothing */
+static void say(const char *s);
+static int hasQuiet(UBYTE *s);
 
 LONG entry(void)
 {
@@ -141,13 +151,14 @@ LONG entry(void)
         return 0;
     } else {
         /* 0 RATE 1 ON 2 OFF 3 COLOR 4 STYLE 5 WIDTH 6 RAINBOW 7 NORAINBOW 8 SPEED 9 QUIT
-           10 JUMP 11 NOJUMP 12 HEIGHT 13 HOP 14 LEAD 15 BARS 16 TYPING 17 PEN */
-        LONG a[18] = { 0 };
+           10 JUMP 11 NOJUMP 12 HEIGHT 13 HOP 14 LEAD 15 BARS 16 TYPING 17 PEN 18 QUIET */
+        LONG a[19] = { 0 };
         struct RDArgs *rd = ReadArgs("RATE/K/N,ON/K/N,OFF/K/N,COLOR/K,STYLE/K,WIDTH/K/N,RAINBOW/S,NORAINBOW/S,SPEED/K/N,QUIT/S,"
-                                     "JUMP/S,NOJUMP/S,HEIGHT/K/N,HOP/K/N,LEAD/K/N,BARS/K,TYPING/K,PEN/K/N", a, NULL);
+                                     "JUMP/S,NOJUMP/S,HEIGHT/K/N,HOP/K/N,LEAD/K/N,BARS/K,TYPING/K,PEN/K/N,QUIET/S", a, NULL);
         struct Cfg c = { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1 };   /* 0 / -2 / -1 / 0x7fff: not given */
         struct HappyPort *bp;
-        if (!rd) { PrintFault(IoErr(), "HappyCursor"); PutStr(usage); CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
+        quiet = rd ? a[18] != 0 : hasQuiet((UBYTE *)GetArgStr());   /* a bad line still honours QUIET */
+        if (!rd) { if (!quiet) { PrintFault(IoErr(), "HappyCursor"); PutStr(usage); } CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
         if (a[0]) c.on = c.off = ms2t((LONG *)a[0]);
         if (a[1]) c.on = ms2t((LONG *)a[1]);
         if (a[2]) c.off = ms2t((LONG *)a[2]);
@@ -179,7 +190,7 @@ LONG entry(void)
             c.still = (s[0] | 32) == 's' ? 1 : (s[0] | 32) == 'j' ? 0 : -1;
             if (c.still < 0) rc = RETURN_ERROR;
         }
-        if (rc) { PutStr("HappyCursor: bad PEN, COLOR, STYLE, BARS or TYPING\n"); PutStr(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
+        if (rc) { say("HappyCursor: bad PEN, COLOR, STYLE, BARS or TYPING\n"); say(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
         Forbid();
         bp = (struct HappyPort *)FindPort(PORTNAME);
         if (bp && a[9]) Signal(bp->mp.mp_SigTask, SIGBREAKF_CTRL_C);
@@ -201,12 +212,13 @@ LONG entry(void)
             if (c.lead != 0x7fff) t->lead = c.lead;
             if (c.bars >= 0) t->bars = c.bars;
             if (c.still >= 0) t->still = c.still;
+            t->quiet = (WORD)quiet;   /* each run says whether the running copy may warn */
         }
         Permit();
-        if (bp) PutStr(a[9] ? "HappyCursor: stopping\n" : "HappyCursor: running copy updated\n");
-        else if (a[9]) { PutStr("HappyCursor: not running\n"); rc = RETURN_WARN; }
+        if (bp) say(a[9] ? "HappyCursor: stopping\n" : "HappyCursor: running copy updated\n");
+        else if (a[9]) { say("HappyCursor: not running\n"); rc = RETURN_WARN; }
         else if (!romConsole()) {
-            PutStr("HappyCursor: needs the stock ROM console.device; UP-Term console is active, use its own cursor settings.\n");
+            say("HappyCursor: needs the stock ROM console.device; UP-Term console is active, use its own cursor settings.\n");
             rc = RETURN_WARN;
         }
         else {
@@ -221,7 +233,7 @@ LONG entry(void)
             isChild = 1;
             /* the child owns the seglist from here; the shell must not unload it */
             if (CreateNewProc(tags)) cli->cli_Module = 0;
-            else { isChild = 0; PutStr("HappyCursor: cannot start\n"); rc = RETURN_FAIL; }
+            else { isChild = 0; say("HappyCursor: cannot start\n"); rc = RETURN_FAIL; }
         }
         FreeArgs(rd);
     }
@@ -232,6 +244,7 @@ LONG entry(void)
 /* code-carrying headers come after entry(): vbcc emits functions in source order and entry() must start the hunk
    (7bb5944 had rbWaitH at offset 0, so every CLI run returned garbage and nothing started) */
 #include "rbwait.h"
+#include "rbstep.h"
 #include "hcmsg.h"
 
 /* COLOR=#RRGGBB | $RRGGBB | 0xRRGGBB | <pen> (same as PEN) | NONE (back to the default) */
@@ -413,7 +426,7 @@ static void newBeginIO(__reg("a1") struct IORequest *io, __reg("a6") struct Devi
         && ((struct ConUnit *)io->io_Unit)->cu_Window) {
         ObtainSemaphore(&sem);
         if (s != bgreq) {
-            if ((r = find(io->io_Unit, 1))) { erase(r); scan(r, (UBYTE *)s->io_Data, (LONG)s->io_Length); r->hold = cfg.on; r->typed = 1; if (cfg.still) jt = 0; }   /* STILL: next hop starts from the ground */
+            if ((r = find(io->io_Unit, 1))) { erase(r); scan(r, (UBYTE *)s->io_Data, (LONG)s->io_Length); r->hold = cfg.on; r->typed = STILLHOLD; if (cfg.still) jt = 0; }   /* STILL: next hop starts from the ground */
         }
         oldBeginIO(io, dev);
         if (s != bgreq && (r = find(io->io_Unit, 0)) && r->appOn) {
@@ -484,6 +497,22 @@ csi:
     }
 }
 
+static void conWrite(struct Rec *r, char *s, LONG n);
+/* COLOR found no close pen: say so in the shell, from the main loop (conWrite needs our own task, not the caller's) */
+static void colorWarn(struct Rec *r)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    char m[120], *p = m, *q = "HappyCursor: COLOR #";
+    UBYTE *t = fbScr && fbScr->Title ? fbScr->Title : (UBYTE *)"this screen";
+    WORD i;
+    while (*q) *p++ = *q++;
+    for (i = 20; i >= 0; i -= 4) *p++ = hex[(fbRgb >> i) & 15];
+    for (q = " has no close pen on "; *q; ) *p++ = *q++;
+    for (i = 0; t[i] && i < 40; i++) *p++ = t[i];
+    for (q = ", using the stock cursor pen\n"; *q; ) *p++ = *q++;
+    conWrite(r, m, p - m);
+}
+
 static void obRelease(void)
 {
     if (obScr && obPen >= 0) ReleasePen(obScr->ViewPort.ColorMap, obPen);
@@ -491,7 +520,8 @@ static void obRelease(void)
 }
 
 /* the cursor's pen without RAINBOW. A planar screen takes PEN, an RTG screen COLOR; either one alone serves both.
-   COLOR goes through ObtainBestPen: a free pen set to exactly that colour, else the nearest shared pen. No pen's
+   COLOR goes through ObtainBestPen: a free pen set to exactly that colour, else a shared pen close to it, else
+   (none within GUI precision) the stock pen below, with one warning per screen and colour. No pen's
    colour is ever changed, so no other UI in that pen is repainted. Neither given: the stock cursor's own pen,
    the background with every plane flipped */
 static WORD userPen(struct Screen *scr, WORD bg)
@@ -501,11 +531,14 @@ static WORD userPen(struct Screen *scr, WORD bg)
     if (cfg.color >= 0 && (!rtg || cfg.rgb < 0)) return cfg.color & (n - 1);
     if (cfg.rgb >= 0) {
         if (obScr != scr || obRgb != cfg.rgb) {
-            struct TagItem tags[] = { { OBP_Precision, (ULONG)PRECISION_EXACT }, { TAG_DONE, 0 } };
+            /* GUI tolerance and FailIfBad: a far shared pen (orange became lime on a full 16-pen Workbench) is worse
+               than the stock cursor pen; -1 is cached in obPen like a good pen, so it is not retried every frame */
+            struct TagItem tags[] = { { OBP_Precision, (ULONG)PRECISION_GUI }, { OBP_FailIfBad, TRUE }, { TAG_DONE, 0 } };
             obRelease();
             obPen = (WORD)ObtainBestPenA(scr->ViewPort.ColorMap, ((cfg.rgb >> 16) & 255) * 0x01010101UL,
                                          ((cfg.rgb >> 8) & 255) * 0x01010101UL, (cfg.rgb & 255) * 0x01010101UL, tags);
             obScr = scr; obRgb = cfg.rgb;
+            if (obPen < 0 && (fbScr != scr || fbRgb != cfg.rgb)) { fbScr = scr; fbRgb = cfg.rgb; fbWarn = 1; }
         }
         if (obPen >= 0) return obPen;
     }
@@ -677,7 +710,7 @@ static void draw(struct Rec *r, int active)
     x0 = x; y0 = y; x1 = x + r->gw - 1; y1 = y + r->gh - 1;
     if (cfg.style == LINE && wd < r->gw) x1 = x + wd - 1;
     if (cfg.style == UNDERLINE && wd < r->gh) y0 = y1 - wd + 1;
-    if (cfg.jump && active && (!cfg.still || !r->typed)) hopShape(&lift, &sq);   /* TYPING=STILL: ground only on a frame with a write; hops again the next frame */
+    if (cfg.jump && active && (!cfg.still || !r->typed)) hopShape(&lift, &sq);   /* TYPING=STILL: on the ground until STILLHOLD ticks after the last write */
     if (cfg.rainbow && active && (pen = rbAcquire(w->WScreen, r->bg)) >= 0) {
         /* the band is the cursor's whole travel; its bars scroll up and down in it (BARS=SCROLL) or ride with the hop (BARS=JUMP) */
         struct ViewPort *vp = &w->WScreen->ViewPort;
@@ -829,6 +862,7 @@ static void apiPrune(void)
             else { rbScr = NULL; rbList = NULL; rbPen = -1; rbY0 = -1; rbExcl = 0; }   /* CloseScreen freed them */
         }
         if (obScr && !alive(NULL, obScr)) { obScr = NULL; obPen = -1; }
+        if (fbScr && !alive(NULL, fbScr)) { fbScr = NULL; fbWarn = 0; }   /* gone before the warning: no title to name */
         r->drawn = 0;
         dropSave(r);
         r->unit = NULL; r->api = 0;
@@ -850,7 +884,7 @@ static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPo
         fg = x->hm_FgPen < 0 ? (WORD)w->RPort->FgPen : x->hm_FgPen;
         if (r->drawn && (r->gx != x->hm_X || r->gy != x->hm_Y || r->gw != x->hm_Width || r->gh != x->hm_Height
                          || r->bg != bg || r->fg != fg)) erase(r);
-        if (!r->drawn) { r->hold = cfg.on; r->typed = 1; }   /* moved: shown solid, as after a keypress */
+        if (!r->drawn) { r->hold = cfg.on; r->typed = STILLHOLD; }   /* moved: shown solid, as after a keypress */
         r->gx = x->hm_X; r->gy = x->hm_Y; r->gw = x->hm_Width; r->gh = x->hm_Height; r->bg = bg; r->fg = fg;
         r->appOn = 1;
     } else if (r) {
@@ -899,7 +933,7 @@ static void run(void)
     struct Device *con;
     struct Rec *r;
     struct Unit *libUnit;
-    WORD t = 0, warned = 0, d, lead = cfg.lead;
+    WORD t = 0, warned = 0, d, n, lead = cfg.lead;
     ULONG vb;
 
     GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 39);
@@ -954,15 +988,14 @@ static void run(void)
         apiPrune();
         { struct Message *mn; while ((mn = GetMsg(&bp->mp))) apiMsg(mn); }
         if (!cfg.rainbow) rbRemove();
-        else if (rbList && (rbCount += d) >= cfg.speed) {   /* scroll the rainbow */
-            rbCount = 0;
-            if (cfg.bars == BARS_JUMP) { if ((rbShift += 4) >= WHEEL) rbShift -= WHEEL; }   /* a full turn in 48 steps */
+        else if (rbList && (n = rbSteps(&rbAcc, &rbCount, d, cfg.hop, cfg.speed))) {   /* scroll the rainbow, at HOP's pace */
+            if (cfg.bars == BARS_JUMP) { for (rbShift += n << 2; rbShift >= WHEEL; rbShift -= WHEEL) ; }   /* a full turn in 48 steps */
             else {   /* ping-pong over the band's height, cosine eased, 128 steps up and down */
                 static const UBYTE ease[65] = { 0, 0, 1, 1, 2, 4, 6, 7, 10, 12, 15, 18, 22, 25, 29, 33, 37, 42, 47, 52,
                     57, 62, 68, 73, 79, 85, 91, 97, 103, 109, 115, 122, 128, 134, 141, 147, 153, 159, 165, 171, 177, 183,
                     188, 194, 199, 204, 209, 214, 219, 223, 227, 231, 234, 238, 241, 244, 246, 249, 250, 252, 254, 255,
                     255, 255, 255 };   /* 256 (1 - cos(pi k / 64)) / 2, the top two clipped to fit a byte */
-                rbK = (rbK + 1) & 127;
+                rbK = (rbK + n) & 127;
                 rbOff = (WORD)(((rbK < 64 ? ease[rbK] : ease[128 - rbK]) * (rbY1 - rbY0 + 1)) >> 8);
             }
             rbCopper(rbY0, rbY1);
@@ -977,12 +1010,13 @@ static void run(void)
             if (r->drawn && (r->rb != (active && cfg.rainbow))) erase(r);   /* moved in or out of rainbow */
             if (want && (!r->drawn || cfg.jump || rbStale)) {   /* a jumping cursor is redrawn when its shape moves */
                 draw(r, active);
-                if (cfg.rainbow && active && !r->rb && !warned && !r->api) {
+                if (fbWarn && !r->api) { fbWarn = 0; if (!cfg.quiet) colorWarn(r); }
+                if (cfg.rainbow && active && !r->rb && !warned && !r->api && !cfg.quiet) {
                     warned = 1;   /* RTG or no free pen: plain blink; tell the shell once */
                     conWrite(r, "HappyCursor: RAINBOW needs a native chipset screen, plain blink\n", -1);
                 }
             } else if (!want && r->drawn) erase(r);
-            r->typed = 0;
+            r->typed = r->typed > d ? r->typed - d : 0;
         }
         rbStale = 0;
         ReleaseSemaphore(&sem);
@@ -1028,3 +1062,18 @@ out:
 }
 
 static WORD ms2t(LONG *ms) { WORD t = 0; LONG m = *ms; for (; m >= 20; m -= 20) t++; return t < 1 ? 1 : t; }
+static void say(const char *s) { if (!quiet) PutStr((STRPTR)s); }
+/* QUIET in a line ReadArgs refused: a whole word, any case */
+static int hasQuiet(UBYTE *s)
+{
+    static const char w[] = "quiet";
+    UBYTE prev = ' ';
+    int i;
+    if (!s) return 0;
+    for (; *s; prev = *s++) {
+        if (prev > ' ') continue;
+        for (i = 0; w[i] && (s[i] | 32) == w[i]; i++) ;
+        if (!w[i] && s[i] <= ' ') return 1;
+    }
+    return 0;
+}

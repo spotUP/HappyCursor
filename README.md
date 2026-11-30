@@ -54,18 +54,19 @@ All times are in milliseconds, rounded down to 20 ms steps (minimum 20). Full de
 | `STYLE=BLOCK/LINE/UNDERLINE` | Cursor shape | BLOCK |
 | `WIDTH=<px>` | Bar size for LINE and UNDERLINE | 2 |
 | `RAINBOW` / `NORAINBOW` | Copper rainbow on or off | off |
-| `SPEED=<ticks>` | Rainbow step in 1/50 s ticks | 1 |
+| `SPEED=<ticks>` | Rainbow step in 1/50 s ticks at the default HOP; scales with HOP (HOP=200 steps twice as fast) | 1 |
 | `BARS=SCROLL/JUMP` | Rainbow glides or rides with the hop | SCROLL |
 | `LEAD=<px>` | Rainbow horizontal fine tuning | 11 |
 | `JUMP` / `NOJUMP` | Hopping cursor on or off | off |
 | `HEIGHT=<px>` | Hop height | 16 |
-| `HOP=<ms>` | Time of one hop (minimum 80) | 400 |
-| `TYPING=JUMP/STILL` | Keep hopping or rest while typing | JUMP |
+| `HOP=<ms>` | Time of one hop (minimum 80); also paces the rainbow, with or without JUMP | 400 |
+| `TYPING=JUMP/STILL` | Keep hopping or rest while typing (STILL stays down until 600 ms after the last key) | JUMP |
+| `QUIET` | Print nothing, not even errors or warnings; return codes stay | |
 | `QUIT` | Stop the running copy | |
 
 ## Planar and RTG screens
 
-- Planar screens (OCS, ECS, AGA): `PEN` is used first; with only `COLOR=#RRGGBB` the nearest pen comes from `ObtainBestPen`.
+- Planar screens (OCS, ECS, AGA): `PEN` is used first; with only `COLOR=#RRGGBB` a close pen comes from `ObtainBestPen`; with none close (a full palette) the stock cursor pen is used and one warning names the screen.
 - RTG screens: `COLOR=#RRGGBB` is used first, through `ObtainBestPen`; with only `PEN` that pen is used.
 - With neither, the cursor is the inverse of the background pen, like the stock cursor.
 - RAINBOW works on native chipset screens only. On RTG the cursor stays plain and one message goes to the shell.
