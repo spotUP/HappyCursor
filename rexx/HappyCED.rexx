@@ -3,13 +3,13 @@
    binds this script to the window that is active at the first command. It follows the text cursor until
    CygnusEd quits, then sends GONE.
 
-   UNVERIFIED (written without a CygnusEd at hand; check each on a real CygnusEd and fix the numbers here):
-   - the ARexx port name 'rexx_ced'
-   - STATUS 46 / 47 as the cursor's line / column, and STATUS 66 as the top line shown in the window
-     (all counted from 0 here; set ONE to 1 if CygnusEd counts from 1)
-   - OX / OY: the pixel offset of CygnusEd's text from the window's inner top left
-   - CygnusEd keeps drawing its own cursor; HappyCursor draws over it */
-OX = 0; OY = 0; ONE = 0
+   Checked on CygnusEd Professional 4.20 (rig 32, 2026-12-02): ARexx port 'rexx_ced'; STATUS 44 / 45 are the
+   cursor's column / row inside the window (0-based, tabs expanded, horizontal and vertical scroll already taken
+   off; STATUS 46 / 47 are the column / line in the file, 42 / 43 the left column / top line shown). OX / OY: CED's
+   text starts 16 / 8 pixels right of / below the window's inner top left (text at window 20,22, borders 4,14,
+   Topaz 8, default screen font); change them if your borders or CED layout differ.
+   CygnusEd keeps drawing its own cursor; HappyCursor draws over it */
+OX = 16; OY = 8
 EDPORT = 'rexx_ced'
 options results
 if ~show('L', 'rexxsupport.library') then call addlib('rexxsupport.library', 0, -30, 0)
@@ -17,11 +17,10 @@ if ~show('P', 'HappyCursor') then do; say 'HappyCursor is not running'; exit 10;
 last = ''
 do while show('P', EDPORT)
     address value EDPORT
-    'status 46'; line = result
-    'status 47'; col = result
-    'status 66'; top = result
-    if datatype(line, 'W') & datatype(col, 'W') & datatype(top, 'W') then do
-        now = (col - ONE) (line - top)
+    'status 44'; col = result
+    'status 45'; row = result
+    if datatype(col, 'W') & datatype(row, 'W') then do
+        now = col row
         if now ~= last then do
             address 'HappyCursor' 'CELL ACTIVE' now OX OY
             if rc ~= 0 then leave   /* refused: the window closed, or the cell left it */
