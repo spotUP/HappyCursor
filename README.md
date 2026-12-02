@@ -62,6 +62,8 @@ All times are in milliseconds, rounded down to 20 ms steps (minimum 20). Full de
 | `HOP=<ms>` | Hop pace: one hop takes twice this time (minimum 80); also paces the rainbow, with or without JUMP | 400 |
 | `TYPING=JUMP/STILL` | Keep hopping or rest while typing (STILL stays down until 600 ms after the last key) | STILL |
 | `GADGETS=ON/OFF` | Cursor effect in Intuition string gadgets | ON |
+| `API=ON/OFF` | Cursor effect for programs that ask through the port (CygnusEd and GoldED scripts, DOpus) | ON |
+| `EXCLUDE=<program>,...` | Programs that never get the cursor, by name, any case; `EXCLUDE=` with no value clears the list | none |
 | `QUIET` | Print nothing, not even errors or warnings; return codes stay | |
 | `QUIT` | Stop the running copy | |
 
@@ -82,7 +84,7 @@ Every cursor mode (blink, `JUMP`, `STYLE=LINE` and `UNDERLINE`, `RAINBOW`) works
 - A hop in a short string gadget box disappears at the top of the hop: the hop stays inside the box, so the part above it is clipped.
 - CygnusEd on chipset (planar) screens can leave a ghost: CygnusEd draws its own cursor under ours and on planar screens it is not kept covered.
 
-`GADGETS=OFF` leaves string gadgets to Intuition. `QUIET` stops all messages (errors, warnings) from this run and from the running copy.
+`GADGETS=OFF` leaves string gadgets to Intuition. `API=OFF` refuses programs that ask through the port. `EXCLUDE=More,"Shell Process"` keeps the cursor out of single programs; [docs/USAGE.md](docs/USAGE.md) says which name each kind of window is matched by. `HappyCursorPrefs` (needs MUI) edits all settings in a window, with these on its Programs page. `QUIET` stops all messages (errors, warnings) from this run and from the running copy.
 
 ## Planar and RTG screens
 

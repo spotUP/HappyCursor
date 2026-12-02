@@ -3,7 +3,8 @@
     HappyCursor [RATE=<ms>] [ON=<ms>] [OFF=<ms>] [PEN=<n>] [COLOR=#RRGGBB|<n>|NONE]
                 [STYLE=BLOCK|LINE|UNDERLINE] [WIDTH=<px>] [RAINBOW] [NORAINBOW]
                 [SPEED=<ticks>] [BARS=SCROLL|JUMP] [LEAD=<px>] [JUMP] [NOJUMP]
-                [HEIGHT=<px>] [HOP=<ms>] [TYPING=JUMP|STILL] [GADGETS=ON|OFF] [QUIT]
+                [HEIGHT=<px>] [HOP=<ms>] [TYPING=JUMP|STILL] [GADGETS=ON|OFF]
+                [API=ON|OFF] [EXCLUDE=<program>,...] [GRADIENT=<stops>|NONE] [QUIT]
 
 The first run starts a background process named `HappyCursor` and returns at once. A later run does not start a second copy: it sends its options to the running copy (it prints `HappyCursor: running copy updated`). Only the options you give change; everything else keeps its value. Starting from Workbench takes no options and uses the defaults.
 
@@ -33,6 +34,9 @@ Types: `/K/N` is a keyword with a number, `/K` a keyword with text, `/S` a switc
 | `HOP` | number, ms | 400 | at least 80 (smaller values are raised to 80); time of one hop | `HappyCursor JUMP HOP=600` |
 | `TYPING` | text | STILL | `JUMP` or `STILL` (first letter, any case) | `HappyCursor TYPING=STILL` |
 | `GADGETS` | text | ON | `ON` or `OFF` (any case) | `HappyCursor GADGETS=OFF` |
+| `GRADIENT` | text | NONE | the rainbow colours: stops `<percent>:<RRGGBB>` with commas between, or `NONE` for the built-in rainbow | `HappyCursor RAINBOW GRADIENT=0:FF0000,50:0000FF` |
+| `API` | text | ON | `ON` or `OFF` (any case) | `HappyCursor API=OFF` |
+| `EXCLUDE` | text | none | program names with commas between, at most 127 characters in all; no value clears the list | `HappyCursor EXCLUDE=More,"Shell Process"` |
 | `QUIT` | switch | | present or absent; stops the running copy | `HappyCursor QUIT` |
 
 If both a switch and its opposite are given, the opposite (`NORAINBOW`, `NOJUMP`) wins.
@@ -44,6 +48,11 @@ If both a switch and its opposite are given, the opposite (`NORAINBOW`, `NOJUMP`
 - `STYLE=BLOCK` fills the character cell, `LINE` is a vertical bar at the left of the cell, `UNDERLINE` a bar at the bottom.
 - `JUMP`: the cursor hops up on an arc with a small squash on landing.
 - `GADGETS=ON`: the cursor in the active window's active string gadget (also in requesters, GadTools and BOOPSI strgclass gadgets) gets the same style and effect. A hop stays inside the gadget box. A window whose program reports its own cursor through the API keeps that cursor. `GADGETS=OFF` leaves string gadgets to Intuition.
+- `API=OFF`: programs that report their own cursor through the port (the ARexx scripts for CygnusEd and GoldED, DOpus) are refused and their cursors are handed back. An ARexx script that gets the refusal (return code 10) ends; start it again after `API=ON`.
+- `EXCLUDE`: the programs in the list never get the cursor; their windows keep the stock one. Each run replaces the whole list. Names are compared without case and without a path, and a name with a space needs quotes around the list: `EXCLUDE="Shell Process,More"`. Which name counts:
+  - Console windows (Shell, CON:, RAW:, KingCON): the command the shell of that window is running (`More`, `Ed`), or the name of its process. A shell waiting at its prompt runs no command; it has the process name `Shell Process` (the boot shell: `Initial CLI`). The `Status` command lists the commands. A command started with `Run` from that window counts for the window too.
+  - String gadgets and programs that ask through the port: the name of the task that owns the window (for a Workbench program its name as started, for a shell program its command name). The ARexx scripts are matched by their editor's window, so `EXCLUDE=CygnusEd` works and the script's own name does not.
+  - A change is picked up within a fifth of a second, also for windows that are already open.
 - `QUIET`: this run prints nothing, and the running copy writes no warning to the shell either (each run tells the running copy whether it may warn). Return codes stay.
 - Every cursor mode works in console, KingCON, API (CygnusEd, GoldED, DOpus) and string gadget cursors. Limits: RAINBOW only on chipset screens; a hop in a short string gadget box disappears at the top of the hop; CygnusEd on chipset screens can leave a ghost. GoldED is not checked on a rig.
 - `TYPING=STILL`: the cursor rests while you type or output arrives and hops again on the frame after the last key. `TYPING=JUMP` keeps hopping.
@@ -69,9 +78,18 @@ Which colour is used depends on the screen:
 ### Return codes and messages
 
 - 0 (OK): started, or running copy updated.
-- 5 (WARN): `QUIT` found no running copy (`HappyCursor: not running`), or UP-Term's console is active (`needs the stock ROM console.device`), or `GADGETS` went to a running copy older than that option (`the running copy is older`): QUIT it and run again.
-- 10 (ERROR): bad PEN, COLOR, STYLE, BARS, TYPING or GADGETS; the usage text is printed and nothing is changed.
+- 5 (WARN): `QUIT` found no running copy (`HappyCursor: not running`), or UP-Term's console is active (`needs the stock ROM console.device`), or `GADGETS`, `API` or `EXCLUDE` went to a running copy older than that option (`the running copy is older`): QUIT it and run again.
+- 10 (ERROR): bad PEN, COLOR, STYLE, BARS, TYPING, GADGETS, GRADIENT or API, or an EXCLUDE list longer than 127 characters; the usage text is printed and nothing is changed.
 - 20 (FAIL): the arguments cannot be read (usage text printed), or the background process cannot start.
+
+## HappyCursorPrefs
+
+`HappyCursorPrefs` (needs MUI 3.8 and the up-mcc classes that ship with the UP-Term kit) edits every setting in a window and writes it as one line of the options above to `ENV:HappyCursor.prefs`. HappyCursor reads that line at start, before its own arguments. Save keeps the line over a reboot (`ENVARC:`), Use only until the reboot; both update a running copy.
+
+- Presets: whole looks and single parts. A preset leaves the Programs page and Quiet alone.
+- Cursor: style, width, blink times, colour, rainbow, jump and typing.
+- Gradient: the rainbow colours, built in or your own stops (`GRADIENT`).
+- Programs: String Gadgets (`GADGETS`), Editors (`API`), and the list Programs Without the Cursor (`EXCLUDE`): type a program name, Add; pick a row, Remove. Shell windows always get the cursor unless the list names their program.
 
 ## Examples
 
