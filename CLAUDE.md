@@ -4,7 +4,7 @@ HappyCursor (formerly BlinkMofoBlink) is an AmigaOS command-line tool (KS 3.1+) 
 
 ## Commands
 
-- Build (QUICK BUILD, no queue, never buildq): `nice -n 19 make -C ~/Code/HappyCursor HappyCursor`
+- Build (QUICK BUILD, no queue, never buildq): `cd ~/Code/HappyCursor && nice -n 19 make HappyCursor` (hook block_bare_build.py rejects the `make -C` form)
 - Type-check / lint: n/a (C). Host tests: `make -C ~/Code/HappyCursor test` (rbwait, rbstep, hcmsg, colnear).
 - Clean: `make -C ~/Code/HappyCursor clean`
 - Rig test (emulated Amiga, owned by UP-Term/vtcon): `UPTERM_RIG=<n> python3 ~/Code/HappyCursor/rigtest.py` (default rig 16; helpers `rerun.sh`, `chain.sh`, `probe.py`). One rig per session; subagents take turns.
