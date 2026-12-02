@@ -82,3 +82,59 @@ static LONG hcParseRexx(const char *s, struct HappyCursorMsg *m)
     m->hm_BgPen = m->hm_FgPen = -1;
     return HCERR_OK;
 }
+
+/* Live cells: an API cell on a screen deeper than 8 bits is drawn with no saved pixels. An editor that keeps its own
+   complement cursor (CygnusEd) flips our cell behind our back and scrolls it away, so pixels saved at draw time were
+   wrong by erase time: ghost cursors (rig 32, 2026-12-02). Instead every pixel we draw is a code colour that says what
+   the app's pixel under it is: code[i] is drawn over from[i] (background, its complement, text, its complement in the
+   cursor's own rows; text and its complement in the solid rows of a hop). A complement by the app turns code[i] into
+   ~code[i], which reads as "~from[i] is under here". So erase needs no memory, and finds our pixels after a scroll too.
+   The codes of one colour differ in bits 3 and 4 of blue and bit 3 of green: no visible difference, and a 15 or 16 bit
+   screen keeps those bits. Colours are compared by the top 5 bits of each gun for the same reason. */
+#define HC_NCODE 6
+#define HC_RGB 0xffffffUL
+static int hcSame(ULONG a, ULONG b) { return !((a ^ b) & 0xf8f8f8UL); }
+
+/* the codes for an app drawing fg on bg and a cursor colour cur; 0 when two would read alike (then: saved pixels) */
+static int hcCodes(ULONG bg, ULONG fg, ULONG cur, ULONG *code, ULONG *from)
+{
+    ULONG txt = hcSame(cur, bg) ? fg : bg;   /* the text inside the cursor */
+    int i, k;
+    from[0] = bg & HC_RGB; from[1] = ~bg & HC_RGB; from[2] = from[4] = fg & HC_RGB; from[3] = from[5] = ~fg & HC_RGB;
+    code[0] = cur ^ 0x08; code[1] = cur ^ 0x10; code[2] = txt ^ 0x0800; code[3] = txt ^ 0x1000;
+    code[4] = cur ^ 0x0808; code[5] = cur ^ 0x0810;
+    for (i = 0; i < HC_NCODE; i++) {
+        code[i] &= HC_RGB;
+        for (k = 0; k < 4; k++) if (hcSame(code[i], from[k])) return 0;   /* from[0..3] holds its own complements */
+        for (k = 0; k < i; k++) if (hcSame(code[i], code[k]) || hcSame(code[i], ~code[k])) return 0;
+    }
+    return 1;
+}
+
+/* the app's pixel under v; 0 and v itself when v is none of our codes */
+static int hcDecode(ULONG v, const ULONG *code, const ULONG *from, ULONG *out)
+{
+    int i;
+    for (i = 0; i < HC_NCODE; i++) {
+        if (hcSame(v, code[i])) { *out = from[i]; return 1; }
+        if (hcSame(v, ~code[i])) { *out = ~from[i] & HC_RGB; return 1; }
+    }
+    *out = v;
+    return 0;
+}
+
+/* what the cursor shows where the screen shows v (solid: a hop's rows above the cell); v itself where the app's pixel
+   is neither of its two colours nor their complements. The complements are tried first: on black and white
+   (~bg == fg) the app's own cursor is under ours as a rule, and there fg is its background */
+static ULONG hcEncode(ULONG v, int solid, const ULONG *code, const ULONG *from)
+{
+    static const UBYTE order[4] = { 1, 3, 0, 2 };
+    ULONG t;
+    int i, k;
+    hcDecode(v, code, from, &t);
+    for (i = 0; i < 4; i++) {
+        k = order[i];
+        if (hcSame(t, from[k])) return code[k > 1 && solid ? k + 2 : k];
+    }
+    return v;
+}

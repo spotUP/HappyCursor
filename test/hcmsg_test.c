@@ -72,6 +72,39 @@ int main(void)
     CHECK(hcParseRexx("", &m) == HCERR_TYPE);
     CHECK(hcParseRexx(NULL, &m) == HCERR_TYPE);
 
+    {   /* live cells: every app pixel survives draw, any number of complements by the app, erase */
+        static const ULONG set[][3] = { { 0x1a1b26, 0xa9b1d6, 0x7aa2f7 }, { 0x102030, 0xffffff, 0xff8800 },
+                                        { 0xaaaaaa, 0x000000, 0x6688bb }, { 0x1a1b26, 0xa9b1d6, 0x1a1b26 } };
+        ULONG code[HC_NCODE], from[HC_NCODE], px[4], v, o, want;
+        int s, i, k, solid, flips;
+        for (s = 0; s < 4; s++) {
+            CHECK(hcCodes(set[s][0], set[s][1], set[s][2], code, from));
+            px[0] = set[s][0]; px[1] = ~px[0] & HC_RGB; px[2] = set[s][1]; px[3] = ~px[2] & HC_RGB;
+            for (i = 0; i < 4; i++) for (solid = 0; solid < 2; solid++) for (flips = 0; flips < 3; flips++) {
+                want = flips & 1 ? ~px[i] & HC_RGB : px[i];
+                v = hcEncode(px[i], solid, code, from);
+                CHECK(v != px[i]);
+                CHECK(hcEncode(v, solid, code, from) == v);              /* drawing twice changes nothing */
+                for (k = 0; k < flips; k++) v = ~v & HC_RGB;             /* the app complements the cell */
+                CHECK(hcEncode(v, solid, code, from) == hcEncode(want, solid, code, from));
+                CHECK(hcDecode(v, code, from, &o) && o == want);         /* erase gives the app's pixel back */
+                CHECK(!hcDecode(px[i], code, from, &o) && o == px[i]);   /* plain app pixels are left alone */
+            }
+            CHECK(hcEncode(0x123456, 0, code, from) == 0x123456);        /* a third colour is not ours to draw on */
+            /* happycursor.c tells the app's own complement cursor under ours by the odd codes: the app's cursor
+               leaving the cell must turn every odd code into an even one */
+            for (i = 0; i < 4; i++) for (solid = 0; solid < 2; solid++) {
+                v = hcEncode(px[i], solid, code, from);
+                for (k = 0; k < HC_NCODE && v != code[k]; k++) ;
+                CHECK(k < HC_NCODE && (k & 1) == (i & 1));
+                v = hcEncode(~v & HC_RGB, solid, code, from);
+                for (o = 0; o < HC_NCODE && v != code[o]; o++) ;
+                CHECK(o < HC_NCODE && (o & 1) != (k & 1));
+            }
+        }
+        CHECK(!hcCodes(0x7aa2f7 ^ 0x08, 0xa9b1d6, 0x7aa2f7, code, from)); /* cursor too near the background: saved pixels */
+    }
+
     printf(bad ? "[ERROR] %d API checks failed\n" : "[OK] API message checks\n", bad);
     return bad != 0;
 }

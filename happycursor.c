@@ -85,6 +85,11 @@ struct Rec {
     struct Window *win;              /* the cursor's window */
     WORD gx, gy, gw, gh, bg, fg;     /* its cell (window pixels) and the cell's background and text pens */
     struct MsgPort *owner;           /* API from ARexx: the script's reply port the record is bound to, else NULL */
+    UBYTE live;                      /* drawn as code colours with no saved pixels (hcmsg.h, "Live cells") */
+    UBYTE appCur, away;              /* live: drawn over the app's own complement cursor; that cursor left our cell */
+    UBYTE own;                       /* live: this app was seen with a complement cursor of its own */
+    WORD ax, ay;                     /* the cell (gx, gy) it left */
+    ULONG code[6], from[6];          /* HC_NCODE each; hcmsg.h carries code and must come after entry() */
 };
 
 typedef void (*BeginIOFn)(__reg("a1") struct IORequest *, __reg("a6") struct Device *);
@@ -248,6 +253,7 @@ LONG entry(void)
 #include "rbwait.h"
 #include "rbstep.h"
 #include "hcmsg.h"
+typedef char RecHoldsCodes[HC_NCODE == 6 ? 1 : -1];
 
 /* COLOR=#RRGGBB | $RRGGBB | 0xRRGGBB | <pen> (same as PEN) | NONE (back to the default) */
 static LONG parseColor(UBYTE *s, struct Cfg *c)
@@ -290,6 +296,7 @@ static struct Rec *apiFind(struct Window *w, struct MsgPort *o, int add)
     if (!add || !fr) return NULL;
     fr->unit = (struct Unit *)w; fr->api = 1; fr->win = w; fr->owner = o;
     fr->pstate = 0; fr->appOn = 1; fr->conShown = 0; fr->drawn = 0; fr->hold = 0; fr->typed = 0;
+    fr->own = 0; fr->away = 0;
     return fr;
 }
 
@@ -307,6 +314,55 @@ static ULONG penRgb(struct ColorMap *cm, LONG pen)
     return (c[0] >> 8 & 0xff0000) | (c[1] >> 16 & 0xff00) | c[2] >> 24;
 }
 #include "colnear.h"
+static void cgxReadArr(__reg("a6") struct Library *b, __reg("a0") APTR dst, __reg("d0") UWORD dx, __reg("d1") UWORD dy,
+                       __reg("d2") UWORD mod, __reg("a1") struct RastPort *rp, __reg("d3") UWORD x, __reg("d4") UWORD y,
+                       __reg("d5") UWORD w, __reg("d6") UWORD h, __reg("d7") ULONG fmt) = "\tjsr\t-120(a6)";
+
+/* A live cell (hcmsg.h): put the cursor's code colours on a window rectangle (enc 1), or take them off again (0).
+   Rows above solidY are a hop's solid rows. The layer is locked so the app cannot draw between a pixel's read and
+   its write. Returns the number of pixels changed. enc 1 leaves in liveComp how many pixels of the rectangle lie
+   on the app's own complement cursor; enc 2 only counts those and returns the count */
+static LONG liveComp;
+static LONG liveRect(struct Rec *r, WORD x0, WORD y0, WORD x1, WORD y1, int enc, WORD solidY)
+{
+    static UBYTE buf[64 * 32 * 3];   /* one tile as RGB bytes (RECTFMT_RGB, 0); only used under sem */
+    struct Window *w = r->win;
+    struct RastPort rp = *w->RPort;   /* a copy: the app's pens and modes stay as they are */
+    WORD tx, ty, tw, th, x, y;
+    LONG n = 0;
+    liveComp = 0;
+    LockLayerRom(w->WLayer);
+    for (ty = y0; ty <= y1; ty += 32)
+        for (tx = x0; tx <= x1; tx += 64) {
+            UBYTE *p = buf;
+            tw = x1 - tx + 1 < 64 ? x1 - tx + 1 : 64; th = y1 - ty + 1 < 32 ? y1 - ty + 1 : 32;
+            cgxReadArr(CyberGfxBase, buf, 0, 0, (UWORD)(tw * 3), &rp, (UWORD)tx, (UWORD)ty, (UWORD)tw, (UWORD)th, 0);
+            for (y = 0; y < th; y++)
+                for (x = 0; x < tw; x++, p += 3) {
+                    ULONG v = (ULONG)p[0] << 16 | (ULONG)p[1] << 8 | p[2], t;
+                    if (enc) {
+                        t = hcEncode(v, ty + y < solidY, r->code, r->from);
+                        if (hcSame(t, r->code[1]) || hcSame(t, r->code[3]) || hcSame(t, r->code[5])) liveComp++;
+                        if (enc == 2) continue;
+                    }
+                    else if (hcSame(v, r->from[0]) || hcSame(v, r->from[2])) continue;   /* plain text: the common case */
+                    else hcDecode(v, r->code, r->from, &t);
+                    if (t != v) { cgxWrite(CyberGfxBase, &rp, (UWORD)(tx + x), (UWORD)(ty + y), t); n++; }
+                }
+        }
+    UnlockLayerRom(w->WLayer);
+    return enc == 2 ? liveComp : n;
+}
+
+/* take our code colours off the cell, and off its whole row and column in the window: the app may have scrolled
+   them away from the cell (CygnusEd scrolls with the cursor on the last line).
+   shortcut: a scroll both ways between two frames leaves the cursor outside both; sweep the window then */
+static void liveErase(struct Rec *r)
+{
+    struct Window *w = r->win;
+    liveRect(r, r->x0, w->BorderTop, r->x1, w->Height - w->BorderBottom - 1, 0, 0);
+    liveRect(r, w->BorderLeft, r->y0, w->Width - w->BorderRight - 1, r->y1, 0, 0);
+}
 
 static void dropSave(struct Rec *r)
 {
@@ -331,6 +387,23 @@ static int fill(struct Rec *r)
     struct BitMap *sb = w->WScreen->RastPort.BitMap;
     WORD wd = r->x1 - r->x0 + 1, ht = r->y1 - r->y0 + 1, dep = (WORD)GetBitMapAttr(sb, BMA_DEPTH);
     WORD solid = r->cy - r->y0;   /* rows of the cell above the cursor's own row */
+    /* shortcut: live cells need a deep screen; on a planar or 8-bit one an API cell is still saved and put back,
+       and an app with its own complement cursor leaves ghosts there. Upgrade: code pens from ObtainBestPen */
+    r->live = 0;
+    if (r->api && dep > 8 && CyberGfxBase) {
+        struct ColorMap *cm = w->WScreen->ViewPort.ColorMap;
+        if (hcCodes(penRgb(cm, r->bg), penRgb(cm, r->fg), penRgb(cm, r->pen), r->code, r->from)) {
+            r->live = 1;
+            /* An app with its own cursor has none in the reported cell: the report is stale (the script polls,
+               the app's cursor is already further on). Nothing is drawn until that cursor is there or the next
+               report comes; drawing it was the other half of the tail */
+            if (liveRect(r, r->x0, r->y0, r->x1, r->y1, 2, r->cy)) r->own = 1;
+            else if (r->own) { r->away = 1; r->ax = r->gx; r->ay = r->gy; return 0; }
+            liveRect(r, r->x0, r->y0, r->x1, r->y1, 1, r->cy);
+            r->appCur = liveComp > 0;
+            return 1;
+        }
+    }
     if (r->save && (r->sw < wd || r->sh < ht || r->sd != dep)) dropSave(r);
     if (!r->save) {
         WORD sw = wd < 32 ? 32 : (wd + 15) & ~15, sh = ht < 32 ? 32 : ht;
@@ -383,6 +456,7 @@ static void erase(struct Rec *r)
     w = r->win;
     /* shortcut: a resize redraws the window from the console's own task; then our pixels are gone */
     if (w->Width != r->winW || w->Height != r->winH) return;
+    if (r->live) { liveErase(r); return; }
     rp = *w->RPort; rp.Mask = 0xff;
     /* an API app may have drawn over our cell without HC_HIDE first (an ARexx client cannot wait for one): the
        saved pixels go back only while the cell still shows what fill() drew, else they would wipe the app's new ones.
@@ -757,7 +831,24 @@ static void draw(struct Rec *r, int active)
     if (x1 > w->Width - w->BorderRight - 1) x1 = w->Width - w->BorderRight - 1;
     if (y1 > w->Height - w->BorderBottom - 1) y1 = w->Height - w->BorderBottom - 1;
     if (x0 > x1 || y0 > y1) { erase(r); return; }
-    if (r->drawn && r->x0 == x0 && r->y0 == y0 && r->x1 == x1 && r->y1 == y1 && r->pen == pen && r->rb == rb) return;
+    if (r->drawn && r->x0 == x0 && r->y0 == y0 && r->x1 == x1 && r->y1 == y1 && r->pen == pen && r->rb == rb) {
+        /* a live cell is checked every frame: where the app drew in it (its own cursor, text, a scroll) the
+           cursor is put back, and what a scroll carried off is taken away */
+        if (r->live && liveRect(r, x0, y0, x1, y1, 1, r->cy)) {
+            LONG comp = liveComp;
+            liveErase(r);
+            /* The app's own cursor was under ours and has left the cell: ours goes too, until the cell's next
+               report or the app's cursor is back. A script reports a move some frames late (HappyCED.rexx polls);
+               staying drawn meanwhile showed as a tail chasing the app's cursor (owner, rig 32, 2026-12-02) */
+            if (r->appCur && !comp) { r->drawn = 0; r->away = 1; r->ax = r->gx; r->ay = r->gy; }
+            else liveRect(r, x0, y0, x1, y1, 1, r->cy);
+        }
+        return;
+    }
+    if (r->away) {
+        if (r->ax == r->gx && r->ay == r->gy && !liveRect(r, x, y, x + r->gw - 1, y + r->gh - 1, 2, 0)) return;
+        r->away = 0;
+    }
     erase(r);
     r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1; r->pen = pen; r->rb = rb; r->cy = y;
     r->winW = w->Width; r->winH = w->Height;
@@ -1027,7 +1118,7 @@ static void run(void)
             want = r->appOn && !r->conShown && (!active || r->hold > 0 || phaseOn || cfg.jump);   /* a hop is motion enough: no blink */
             if (r->hold > 0) r->hold -= d;
             if (r->drawn && (r->rb != (active && cfg.rainbow))) erase(r);   /* moved in or out of rainbow */
-            if (want && (!r->drawn || cfg.jump || rbStale)) {   /* a jumping cursor is redrawn when its shape moves */
+            if (want && (!r->drawn || cfg.jump || rbStale || r->live)) {   /* a jumping cursor is redrawn when its shape moves */
                 draw(r, active);
                 if (fbWarn && !r->api) { fbWarn = 0; if (!cfg.quiet) colorWarn(r); }
                 if (cfg.rainbow && active && !r->rb && !warned && !r->api && !cfg.quiet) {
