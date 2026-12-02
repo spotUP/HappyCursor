@@ -223,3 +223,25 @@ static int hcSgCell(WORD l, WORD t, WORD bw, WORD bh, WORD just, WORD vis, WORD 
     c[0] = x; c[1] = t + ((bh - fh) >> 1); c[2] = cw; c[3] = fh;
     return 1;
 }
+
+/* learn() asks only console handler processes for their window (another handler type may never answer the packet).
+   DOS names a handler's process after its device: "CON" and "RAW" for the ROM's, and for KingCON whatever its
+   mount names (KCON, KRAW, or CON itself). hcKingCon: 1 when the mount's handler path (n bytes, not terminated)
+   has the file name KingCON-handler, any case. hcConName: 1 when task name nm is CON, RAW or one of the nk names
+   in kc (KingCON devices found in the DOS list) */
+static int hcKingCon(const UBYTE *p, LONG n)
+{
+    static const char k[] = "kingcon-handler";
+    LONG i, f = 0;
+    for (i = 0; i < n; i++) if (p[i] == ':' || p[i] == '/') f = i + 1;
+    if (n - f != (LONG)sizeof(k) - 1) return 0;
+    for (i = 0; f < n; i++, f++) if ((p[f] | 0x20) != k[i]) return 0;   /* | 0x20: lower case; '-' already is */
+    return 1;
+}
+static int hcEq(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
+static int hcConName(const char *nm, char (*kc)[32], WORD nk)
+{
+    if (hcEq(nm, "CON") || hcEq(nm, "RAW")) return 1;
+    while (nk-- > 0) if (hcEq(nm, kc[nk])) return 1;
+    return 0;
+}

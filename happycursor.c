@@ -27,6 +27,7 @@
 #include <dos/dos.h>
 #include <dos/dosextens.h>
 #include <dos/dostags.h>
+#include <dos/filehandler.h>
 #include <devices/console.h>
 #include <devices/conunit.h>
 #include <intuition/intuitionbase.h>
@@ -1173,8 +1174,9 @@ static APTR vec(struct Device *d, LONG off) { return *(APTR *)((UBYTE *)d + off 
 /* consoles that were open before the patch went in: without this a shell got no cursor of ours until its
    next write (rigtest 1/14, 2026-11-26). Every process names its console handler; ACTION_DISK_INFO answers
    with the handler's console IORequest in id_InUse; ACTION_UNDISK_INFO lets the window close again.
-   shortcut: only processes named "CON" are asked, so a console handler with another task name gets no cursor
-   until its next write; an AUTO console that never opened may open; upgrade to a unit list walk if seen */
+   Asked: processes named CON or RAW, and the KingCON devices of the DOS list by name (KCON: was missed, SW-4b).
+   shortcut: another console handler (ViNCEd...) gets no cursor until its next write; an AUTO console that never
+   opened may open (KingCON's too); add its handler file name to hcKingCon's test if seen */
 /* Returns the device to patch. A second device with the name console.device can exist: on rig 16 OpenDevice
    gave 1010C2C8 and the Shell window used 1000C970, so the patch on our own open saw no write at all
    (2026-11-26). The device that a real console window uses is the one that counts; ours is the fallback. */
@@ -1185,10 +1187,20 @@ static struct Device *learn(struct Device *con, WORD record)
     struct List *lists[2];
     struct InfoData *id = AllocMem(sizeof(*id), MEMF_PUBLIC | MEMF_CLEAR);   /* AllocMem: aligned for the BPTR */
     struct Node *n;
-    WORD cnt = 0, i, k;
+    WORD cnt = 0, i, k, nk = 0;
+    char kc[4][32];
+    struct DosList *dl;
     if (!id) return con;
+    dl = LockDosList(LDF_DEVICES | LDF_READ);   /* before Forbid: it may wait on the DOS list's semaphore */
+    while (nk < 4 && (dl = NextDosEntry(dl, LDF_DEVICES))) {
+        UBYTE *h = BADDR(((struct DeviceNode *)dl)->dn_Handler), *nm = BADDR(dl->dol_Name);
+        if (h && nm && nm[0] && nm[0] < 32 && hcKingCon(h + 1, h[0])) {
+            CopyMem(nm + 1, kc[nk], nm[0]); kc[nk++][nm[0]] = 0;
+        }
+    }
+    UnLockDosList(LDF_DEVICES | LDF_READ);
     lists[0] = &SysBase->TaskReady; lists[1] = &SysBase->TaskWait;
-    /* Only live ROM CON: handlers are asked: the port of a process named "CON", taken from the task lists, not
+    /* Only live console handlers are asked (hcConName): the port of a process by that name, taken from the task lists, not
        from pr_ConsoleTask. A PTY or vsh handler never answered ACTION_DISK_INFO and the DoPkt waited for ever
        (rig 21, 2026-11-27: three RAM:HappyCursor runs stuck before CreateNewProc, shell never back to its prompt);
        a stale pr_ConsoleTask would get a packet put into freed memory. */
@@ -1196,8 +1208,7 @@ static struct Device *learn(struct Device *con, WORD record)
     for (k = 0; k < 2; k++)
         for (n = lists[k]->lh_Head; n->ln_Succ; n = n->ln_Succ) {
             UBYTE *nm = (UBYTE *)n->ln_Name;
-            if (n->ln_Type == NT_PROCESS && nm && nm[0] == 'C' && nm[1] == 'O' && nm[2] == 'N' && !nm[3]
-                && cnt < MAXUNITS)
+            if (n->ln_Type == NT_PROCESS && nm && hcConName((char *)nm, kc, nk) && cnt < MAXUNITS)
                 ports[cnt++] = &((struct Process *)n)->pr_MsgPort;
         }
     Permit();

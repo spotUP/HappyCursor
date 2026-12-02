@@ -118,6 +118,16 @@ int main(void)
     /* SW-8d: a running copy's Cfg size from its port's ln_Pri; 0 = older copy with v1.0's 30 bytes */
     CHECK(hcCfgFits(0, 30, 30) && !hcCfgFits(0, 30, 32) && !hcCfgFits(0, 30, 34));
     CHECK(hcCfgFits(34, 30, 34) && hcCfgFits(34, 30, 32) && !hcCfgFits(32, 30, 34));
+    {   /* console handler processes learn() may ask (SW-4b) */
+        char kc[2][32] = { "KCON", "KRAW" };
+        CHECK(hcKingCon((const UBYTE *)"L:KingCON-handler", 17) && hcKingCon((const UBYTE *)"kingcon-handler", 15));
+        CHECK(hcKingCon((const UBYTE *)"Work:C/KINGCON-HANDLER", 22));
+        CHECK(!hcKingCon((const UBYTE *)"L:KingCON-handlerX", 18) && !hcKingCon((const UBYTE *)"L:Queue-Handler", 15));
+        CHECK(!hcKingCon((const UBYTE *)"L:KingCON-handler", 16) && !hcKingCon((const UBYTE *)"", 0));
+        CHECK(hcConName("CON", kc, 0) && hcConName("RAW", kc, 0) && hcConName("KCON", kc, 2) && hcConName("KRAW", kc, 2));
+        CHECK(!hcConName("KCON", kc, 0) && !hcConName("CONX", kc, 2) && !hcConName("CO", kc, 2) && !hcConName("", kc, 2));
+    }
+
     {   /* string gadget cells: box 10,20 100x12, font 8 high */
         WORD c[4];
         CHECK(hcSgCell(10, 20, 100, 12, HCJ_LEFT, 40, 16, 8, 8, c) && c[0] == 26 && c[1] == 22 && c[2] == 8 && c[3] == 8);
