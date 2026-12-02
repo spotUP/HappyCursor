@@ -7,6 +7,8 @@
 - The port takes ARexx commands too (`SHOW`, `CELL`, `HIDE`, `GONE`); clients `rexx/HappyCED.rexx` (CygnusEd) and `rexx/HappyGoldED.rexx` (GoldED), editor commands unverified.
 - An editor that keeps its own cursor under ours (CygnusEd): on screens deeper than 8 bit that cursor no longer leaves ghosts and no longer shows while ours is in the off phase of its blink. Ours now follows that cursor in the same call the editor draws it, so the editor's cursor no longer shows while the cursor moves or keys repeat.
 - Every cursor mode (JUMP, STYLE=LINE and UNDERLINE, blink, RAINBOW where the screen allows it) now works the same in API windows (CygnusEd, GoldED, DOpus) and string gadgets as in the shell. On screens deeper than 8 bit an editor's own cursor stays covered while ours hops or is thinner than the cell, and a hopping cursor is moved in place, with no erase between frames.
+- KingCON windows (`KCON:`) get the cursor, also those already open when HappyCursor starts.
+- Docs: README, USAGE and HOW-IT-WORKS list which programs get the cursor and the limits (RAINBOW on chipset screens only, hop clipped in short string gadget boxes, CygnusEd ghost on chipset screens); GoldED is not checked on a rig.
 - `make test` also runs the host test of the API checks and ARexx parser.
 - RAINBOW on a screen with no free pen: the colour no longer spills onto pixels left of the cursor (the copper wait now rounds up to its 4-pixel grid).
 

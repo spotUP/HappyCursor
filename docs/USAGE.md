@@ -44,6 +44,8 @@ If both a switch and its opposite are given, the opposite (`NORAINBOW`, `NOJUMP`
 - `STYLE=BLOCK` fills the character cell, `LINE` is a vertical bar at the left of the cell, `UNDERLINE` a bar at the bottom.
 - `JUMP`: the cursor hops up on an arc with a small squash on landing.
 - `GADGETS=ON`: the cursor in the active window's active string gadget (also in requesters, GadTools and BOOPSI strgclass gadgets) gets the same style and effect. A hop stays inside the gadget box. A window whose program reports its own cursor through the API keeps that cursor. `GADGETS=OFF` leaves string gadgets to Intuition.
+- `QUIET`: this run prints nothing, and the running copy writes no warning to the shell either (each run tells the running copy whether it may warn). Return codes stay.
+- Every cursor mode works in console, KingCON, API (CygnusEd, GoldED, DOpus) and string gadget cursors. Limits: RAINBOW only on chipset screens; a hop in a short string gadget box disappears at the top of the hop; CygnusEd on chipset screens can leave a ghost. GoldED is not checked on a rig.
 - `TYPING=STILL`: the cursor rests while you type or output arrives and hops again on the frame after the last key. `TYPING=JUMP` keeps hopping.
 - `BARS=SCROLL`: the rainbow bars glide up and down through the cursor. `BARS=JUMP`: they ride up and down with the hopping cursor (use with `JUMP`).
 - `SPEED`, `BARS`, `LEAD` only matter with RAINBOW.
@@ -98,12 +100,16 @@ Change the running copy (only the options you give change):
 
 ## Troubleshooting
 
-- **No cursor change in an editor or other program.** Only console.device windows are changed, and programs that use the cursor-report API (`include/happycursor.h`). For CygnusEd and GoldED start `rexx/HappyCED.rexx` or `rexx/HappyGoldED.rexx` from the editor; if the cursor sits beside the text, set `OX` / `OY` at the top of the script. These windows and string gadgets get every option the shell gets; RAINBOW needs a native chipset screen there too.
+- **No cursor change in an editor or other program.** Changed are console.device windows (also KingCON, including windows open before HappyCursor started), active string gadgets (`GADGETS=ON`) and programs that use the cursor-report API (`include/happycursor.h`; the DOpus 5 lister edit field is one, link not yet checked on a rig). For CygnusEd and GoldED start `rexx/HappyCED.rexx` or `rexx/HappyGoldED.rexx` from the editor; if the cursor sits beside the text, set `OX` / `OY` at the top of the script. These windows and string gadgets get every option the shell gets; RAINBOW needs a native chipset screen there too.
 - **"needs the stock ROM console.device".** UP-Term's own console.device is active. Use its own cursor settings.
 - **"HappyCursor: not running".** `QUIT` was given but no copy runs.
 - **Rainbow does not show; one message "RAINBOW needs a native chipset screen, plain blink".** The window is on an RTG screen, or no rainbow pen was available. RAINBOW works on native chipset screens only.
 - **Rainbow sits beside the cursor.** `LEAD` was measured on FS-UAE; on real hardware the rainbow can sit one copper step off. Adjust with `LEAD=<px>`, for example `LEAD=12`.
 - **Rainbow colours leak.** With a shared pen (16-colour screen, no free pen), pixels in that pen near the cursor on the band lines show the rainbow too. With an exclusive pen, programs that draw with fixed pen numbers can show the rainbow on the band lines.
+- **Ghost cursor in CygnusEd.** On chipset (planar) screens CygnusEd's own cursor can stay visible beside or under ours; on screens deeper than 8 bit it is kept covered.
+- **Hop vanishes in a string gadget.** A hop stays inside the gadget box; in a short box the cursor disappears at the top of the hop.
+- **GoldED.** `rexx/HappyGoldED.rexx` has not been checked on a rig or a real GoldED; the script lists what is unverified.
+- **No messages at all.** `QUIET` was given: this run and the running copy print no errors or warnings; return codes stay.
 - **Rainbow only in one window.** There is one rainbow cursor at a time: the active window's.
 - **Cursor hides the character on an RTG screen.** Screens deeper than 8 bits need cybergraphics.library for readable text under the cursor.
 - **A console window has no Happy Cursor.** At most 32 console windows are tracked.
