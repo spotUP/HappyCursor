@@ -170,6 +170,9 @@ int main(void)
         CHECK(hcAppMask(three, 4, 2, 16, 0, 1) == 0);    /* a third pen: not a flip */
         CHECK(hcAppMask(blank, 4, 2, 16, 0, 1) == 2);    /* the block over a space */
         CHECK(hcAppMask(ced, 4, 2, 16, 0, 2) == 0);      /* flipped text pen is not the text pen: no */
+        CHECK(hcAppMask(ced, 8, 1, 16, 0, -1) == 2);     /* swallows the cursor on a glyph when the text pen is not known */
+        CHECK(hcAppMask(plain, 4, 2, 16, 0, -1) == 0);   /* still no cursor in plain text */
+        CHECK(hcAppMask(three, 4, 2, 16, 0, -1) == 0);
     }
 
     {   /* hcSwallow: CygnusEd's cursor fills never reach the screen; the white block showed on every move and typed text left ghosts */

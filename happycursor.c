@@ -139,7 +139,8 @@ static UBYTE rbExcl;                /* rbPen is ours alone (ObtainPen); else it 
 static LONG rbAcc;                  /* rbSteps: hop-scaled ticks toward the next step */
 static WORD jt;                     /* JUMP phase, ticks into the hop */
 static struct UCopList *rbList;
-static UBYTE noCop, rbStale;        /* in the BeginIO patch: no copper rebuild (small caller stacks); one is owed */
+static UBYTE rbOpen;                /* rbCopper may give sem up while the display is remade (the main loop's scroll step) */
+static UBYTE noCop, rbStale;        /* in a patch: no first copper list (small caller stacks); a remake is owed */
 static struct Screen *obScr;        /* COLOR: the pen ObtainBestPen gave on this screen */
 static WORD obPen = -1;
 static LONG obRgb;
@@ -503,7 +504,7 @@ static int fill(struct Rec *r)
         InitRastPort(&trp); trp.BitMap = r->tmp;
         ReadPixelArray8(&srp, 0, 0, wd - 1, ht - 1, r->pix, &trp);
         gx = r->gx - r->bx0;
-        if (r->api && !r->cap && (m = hcAppMask(r->pix + (LONG)(r->gy - r->by0) * st + gx, r->gw, r->gh, st, (UBYTE)bg, (UBYTE)r->fg))) {
+        if (r->api && !r->cap && (m = hcAppMask(r->pix + (LONG)(r->gy - r->by0) * st + gx, r->gw, r->gh, st, (UBYTE)bg, r->fg))) {
             r->own = 1; r->am = m;
             if (r->owner != &sgOwner) {
                 /* an app's own complement cursor (CygnusEd): from here its cursor fills are swallowed (newRectFill),
@@ -1025,9 +1026,17 @@ static void rbCopper(WORD y0, WORD y1)
     if (aga) CMOVE(ucl, *bc3, rbBc3);
     CEND(ucl);
     Forbid(); vp->UCopIns = ucl; Permit();
-    RethinkDisplay();
-    if (old) { FreeCopList(old->FirstCopList); FreeMem(old, sizeof(*old)); }
     rbList = ucl; rbY0 = y0; rbY1 = y1;
+    /* RethinkDisplay sleeps until the next frame. The scroll step runs it on every tick, so sem was held, asleep,
+       about half of all time: an app's cursor fill (CygnusEd's "on", a string gadget's) then found sem taken, ours
+       stayed erased until the next tick and was gone for 1 to 2 frames on most keys ("it flickers one frame every
+       time i press a key", owner, AGA rig 32, 2026-12-02; per-frame bitmap samples: gone 2 to 3 frames on 4 of 4
+       keys before, none on 3 of 4 after), and a console write waited out the sleep. No record is in use at the
+       scroll step: sem is free while the display is remade */
+    if (rbOpen) ReleaseSemaphore(&sem);
+    RethinkDisplay();
+    if (rbOpen) ObtainSemaphore(&sem);
+    if (old) { FreeCopList(old->FirstCopList); FreeMem(old, sizeof(*old)); }
 }
 
 /* the display window's left edge in low resolution beam pixels (DIWSTRT bits 7-0), from the screen's own
@@ -1106,7 +1115,14 @@ static void draw(struct Rec *r, int active)
         if (by0 < 0) by0 = 0;
         rb = 1;
         if (by0 <= by1 && (by0 != rbY0 || by1 != rbY1 || h != rbH || pad != rbPad || off != rbOff)) {
-            if (noCop) rbStale = 1;   /* the main loop rebuilds it next frame; the cursor shows meanwhile */
+            /* A list that exists is never remade here: the cell's values are kept and the main loop remakes it
+               at the end of its tick, with sem free (rbOpen). Remade here, under sem, the display's remake slept
+               a frame on every move, an app's next cursor fill found sem taken and ours was gone for 2 frames
+               ("i can still make it flicker by smashing two alternating buttons", owner, AGA rig 32, 2026-12-02).
+               The cursor shows meanwhile. The first list is made here, by the main task only (small caller
+               stacks in the patches) */
+            if (rbList) { rbH = h; rbPad = pad; rbOff = off; rbY0 = by0; rbY1 = by1; rbStale = 1; }
+            else if (noCop) rbStale = 1;
             else { rbH = h; rbPad = pad; rbOff = off; rbCopper(by0, by1); }
         }
     } else pen = userPen(w->WScreen, r->bg);
@@ -1147,7 +1163,7 @@ static void draw(struct Rec *r, int active)
        read, change, write of erase and fill. Without it a toggle between them was lost: a block left behind */
     if (r->api) LockLayerRom(w->WLayer);
     /* a swallowed cell: the app's task turned its cursor off (it is drawing: nothing of ours until its "on") or
-       moved it since the cell was read above (ours is there already, or comes next frame) */
+       moved it since the cell was read above */
     if (r->cap && (!r->capOn || r->gx != x || r->gy != y)) {
         if (!r->capOn) erase(r);
         UnlockLayerRom(w->WLayer);
@@ -1511,7 +1527,7 @@ static void run(void)
     vb = GfxBase->VBCounter;
     while (!(SetSignal(0, 0) & SIGBREAKF_CTRL_C)) {
         struct Window *act;
-        WORD phaseOn;
+        WORD phaseOn, step = 0;
         /* one step per frame; d = frames really gone, so the times hold when a step runs long
            (Delay(2) plus the work made 5 s of ticks take over 6.5 s) */
         WaitTOF();
@@ -1538,6 +1554,7 @@ static void run(void)
         sgPoll(act);
         if (!cfg.rainbow) rbRemove();
         else if (rbList && (n = rbSteps(&rbAcc, &rbCount, d, cfg.hop, cfg.speed))) {   /* scroll the rainbow, at HOP's pace */
+            step = 1;
             if (cfg.bars == BARS_JUMP) { for (rbShift += n << 2; rbShift >= WHEEL; rbShift -= WHEEL) ; }   /* a full turn in 48 steps */
             else {   /* ping-pong over the band's height, cosine eased, 128 steps up and down */
                 static const UBYTE ease[65] = { 0, 0, 1, 1, 2, 4, 6, 7, 10, 12, 15, 18, 22, 25, 29, 33, 37, 42, 47, 52,
@@ -1547,7 +1564,6 @@ static void run(void)
                 rbK = (rbK + n) & 127;
                 rbOff = (WORD)(((rbK < 64 ? ease[rbK] : ease[128 - rbK]) * (rbY1 - rbY0 + 1)) >> 8);
             }
-            rbCopper(rbY0, rbY1);
         }
         for (r = recs; r < recs + MAXUNITS; r++) {
             WORD active, want;
@@ -1570,7 +1586,10 @@ static void run(void)
             } else if (!want && r->drawn) erase(r);
             r->typed = r->typed > d ? r->typed - d : 0;
         }
-        rbStale = 0;
+        /* last, after the cursors are drawn: the one place a list is remade (a scroll step, a moved cell) */
+        if (rbStale) step = 1;
+        rbStale = 0;   /* before the remake: a patch may ask again while sem is free */
+        if (step && rbList && rbY0 >= 0) { rbOpen = 1; rbCopper(rbY0, rbY1); rbOpen = 0; }
         ReleaseSemaphore(&sem);
     }
 
