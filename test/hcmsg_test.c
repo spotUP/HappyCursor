@@ -162,6 +162,15 @@ int main(void)
         CHECK(hcAppMask(ced, 4, 2, 16, 0, 2) == 0);      /* flipped text pen is not the text pen: no */
     }
 
+    {   /* hcSwallow: CygnusEd's cursor fills never reach the screen; the white block showed on every move and typed text left ghosts */
+        CHECK(hcSwallow(1, 44, 62, 8, 8, 44, 62, 51, 69) == 1);    /* on, same cell: off */
+        CHECK(hcSwallow(0, 44, 62, 8, 8, 52, 62, 59, 69) == 2);    /* off, next cell: on there */
+        CHECK(hcSwallow(0, 44, 62, 8, 8, 44, 62, 51, 69) == 2);    /* typing: on again at the same cell */
+        CHECK(hcSwallow(1, 44, 62, 8, 8, 52, 62, 59, 69) == 2);    /* on elsewhere, off never seen: a move */
+        CHECK(hcSwallow(1, 44, 62, 8, 8, 44, 62, 107, 69) == 0);   /* a marked block, not the cursor: drawn */
+        CHECK(hcSwallow(1, 44, 62, 8, 8, 44, 62, 51, 62) == 0);    /* another height */
+    }
+
     printf(bad ? "[ERROR] %d API checks failed\n" : "[OK] API message checks\n", bad);
     return bad != 0;
 }

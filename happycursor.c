@@ -94,6 +94,7 @@ struct Rec {
     UBYTE appCur, away;              /* live: drawn over the app's own complement cursor; that cursor left our cell */
     UBYTE own;                       /* this app was seen with a complement cursor of its own (live, or a pen cell) */
     UBYTE am;                        /* pen cell: the app's complement mask last seen (hcAppMask), 0: none yet */
+    UBYTE cap, capOn;                /* pen cell: the app's cursor fills are swallowed (cap: their mask); capOn: that cursor is on at gx,gy, unseen */
     WORD bx0, by0, bx1, by1;         /* pen cell: the box saved and drawn, our rect and the API cell together */
     UBYTE off;                       /* live: the blink's off phase; the app's own cursor is masked, not uncovered */
     WORD ax, ay;                     /* the cell (gx, gy) it left */
@@ -328,7 +329,7 @@ static struct Rec *apiFind(struct Window *w, struct MsgPort *o, int add)
     if (!add || !fr) return NULL;
     fr->unit = (struct Unit *)w; fr->api = 1; fr->win = w; fr->owner = o;
     fr->pstate = 0; fr->appOn = 1; fr->conShown = 0; fr->drawn = 0; fr->hold = 0; fr->typed = 0;
-    fr->own = 0; fr->away = 0; fr->off = 0; fr->ty = 0;
+    fr->own = 0; fr->away = 0; fr->off = 0; fr->ty = 0; fr->cap = 0; fr->capOn = 0;
     return fr;
 }
 
@@ -501,8 +502,16 @@ static int fill(struct Rec *r)
         InitRastPort(&trp); trp.BitMap = r->tmp;
         ReadPixelArray8(&srp, 0, 0, wd - 1, ht - 1, r->pix, &trp);
         gx = r->gx - r->bx0;
-        if (r->api && (m = hcAppMask(r->pix + (LONG)(r->gy - r->by0) * st + gx, r->gw, r->gh, st, (UBYTE)bg, (UBYTE)r->fg)))
-            r->own = 1, r->am = m;
+        if (r->api && !r->cap && (m = hcAppMask(r->pix + (LONG)(r->gy - r->by0) * st + gx, r->gw, r->gh, st, (UBYTE)bg, (UBYTE)r->fg))) {
+            r->own = 1; r->am = m;
+            if (r->owner != &sgOwner) {
+                /* an app's own complement cursor (CygnusEd): from here its cursor fills are swallowed (newRectFill),
+                   so the saved cell is kept without that cursor and is right whatever the app toggles later */
+                srp.Mask = m; SetDrMd(&srp, COMPLEMENT);
+                RectFill(&srp, gx, r->gy - r->by0, gx + r->gw - 1, r->gy - r->by0 + r->gh - 1);
+                r->cap = m; r->capOn = 1; r->am = 0;
+            }
+        }
         /* every pixel of the box: ours in our rect (none in the blink's off phase), the cell without the app's
            cursor (flipped back by m) in the rest of the cell, the screen's own pixel elsewhere */
         for (y = 0; y < ht; y++)
@@ -565,16 +574,40 @@ static int intact(struct Rec *r)
 static void eraseSaved(struct Rec *r, struct Window *w);
 static void erase(struct Rec *r)
 {
-    struct Window *w;
-    if (!r->drawn) return;
-    r->drawn = 0;
-    w = r->win;
-    /* shortcut: a resize redraws the window from the console's own task; then our pixels are gone */
-    if (w->Width != r->winW || w->Height != r->winH) return;
-    if (r->live) { liveErase(r); return; }
-    if (r->api) LockLayerRom(w->WLayer);   /* see draw(): the app's complement stays out of the check and restore */
-    eraseSaved(r, w);
-    if (r->api) UnlockLayerRom(w->WLayer);
+    struct Window *w = r->win;
+    /* a swallowed cell changes hands under the layer lock (newRectFill, from the app's task): drawn is read under
+       it too, or the app's task found drawn 0 while our restore still waited and then wiped the app's new text */
+    struct Layer *l = r->cap ? w->WLayer : NULL;
+    if (l) LockLayerRom(l);
+    if (r->drawn) {
+        r->drawn = 0;
+        /* shortcut: a resize redraws the window from the console's own task; then our pixels are gone */
+        if (w->Width != r->winW || w->Height != r->winH) ;
+        else if (r->live) liveErase(r);
+        else {
+            if (r->api) LockLayerRom(w->WLayer);   /* see draw(): the app's complement stays out of the check and restore */
+            eraseSaved(r, w);
+            if (r->api) UnlockLayerRom(w->WLayer);
+        }
+    }
+    if (l) UnlockLayerRom(l);
+}
+
+/* stop swallowing an app's cursor fills (HC_HIDE, HC_GONE, quit, a new cell size): ours goes and the app's cursor,
+   on all the while as far as the app knows, is drawn for real */
+static void capLeave(struct Rec *r)
+{
+    struct Window *w = r->win;
+    if (!r->cap) return;
+    LockLayerRom(w->WLayer);
+    erase(r);
+    if (r->capOn) {
+        struct RastPort rp = *w->RPort;
+        rp.Mask = r->cap; SetDrMd(&rp, COMPLEMENT);
+        RectFill(&rp, r->gx, r->gy, r->gx + r->gw - 1, r->gy + r->gh - 1);
+    }
+    r->cap = 0; r->capOn = 0;
+    UnlockLayerRom(w->WLayer);
 }
 
 static void eraseSaved(struct Rec *r, struct Window *w)
@@ -677,6 +710,37 @@ static void newRectFill(__reg("a1") struct RastPort *rp, __reg("d0") LONG x0, __
 {
     struct Rec *r;
     inPatch++;
+    /* A swallowed cursor. CygnusEd 4.20 brackets every draw with its cursor: off at the cell, its text or scroll,
+       on at the new cell, all cell-sized COMPLEMENT fills (graphics probe, AGA rig 32, 2026-12-02). Mirroring those
+       into a saved cell lost the race with the text drawn between them: the save went stale, erase() refused it,
+       and our hop blocks and flipped cells stayed ("white cursor still visible when i move l/r and when i type
+       some stuff is not cleared"). Now the app's fills never reach the screen: its "off" takes ours away before it
+       draws, its "on" puts ours at the new cell in the same call, so its cursor is never seen and the polled
+       report is not needed for a move. All under the layer lock, as draw() and erase() */
+    if ((rp->DrawMode & COMPLEMENT) && rp->Layer && FindTask(NULL) != mainTask) {
+        for (r = recs; r < recs + MAXUNITS; r++)
+            if (r->unit && r->api && r->cap && r->appOn && r->win->WLayer == rp->Layer) break;
+        if (r < recs + MAXUNITS) {
+            int k;
+            LockLayerRom(rp->Layer);
+            k = r->cap ? hcSwallow(r->capOn, r->gx, r->gy, r->gw, r->gh, x0, y0, x1, y1) : 0;
+            if (k) {
+                erase(r);
+                r->capOn = k == 2;
+                if (k == 2) {
+                    r->gx = (WORD)x0; r->gy = (WORD)y0; r->off = 0; r->hold = cfg.on; r->typed = STILLHOLD;
+                    /* no wait under the app's layer lock: without sem the main loop draws ours at its next frame */
+                    if (AttemptSemaphore(&sem)) {
+                        WORD active = r->win == IntuitionBase->ActiveWindow;
+                        if (!cfg.rainbow || !active || rbScr == r->win->WScreen) { noCop = 1; draw(r, active); noCop = 0; }
+                        ReleaseSemaphore(&sem);
+                    }
+                }
+            }
+            UnlockLayerRom(rp->Layer);
+            if (k) { inPatch--; return; }
+        }
+    }
     for (r = recs; r < recs + MAXUNITS; r++)   /* a quick look first: the layer is locked only for a drawn pen cell */
         if ((rp->DrawMode & COMPLEMENT) && rp->Layer && r->unit && r->api && !r->live && r->drawn && r->win->WLayer == rp->Layer) break;
     if (r < recs + MAXUNITS && FindTask(NULL) != mainTask) {
@@ -1081,6 +1145,13 @@ static void draw(struct Rec *r, int active)
     /* an API cell's app draws its own cursor from its own task: the layer lock keeps its complement out of the
        read, change, write of erase and fill. Without it a toggle between them was lost: a block left behind */
     if (r->api) LockLayerRom(w->WLayer);
+    /* a swallowed cell: the app's task turned its cursor off (it is drawing: nothing of ours until its "on") or
+       moved it since the cell was read above (ours is there already, or comes next frame) */
+    if (r->cap && (!r->capOn || r->gx != x || r->gy != y)) {
+        if (!r->capOn) erase(r);
+        UnlockLayerRom(w->WLayer);
+        return;
+    }
     erase(r);
     r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1; r->pen = pen; r->rb = rb; r->cy = y;
     r->winW = w->Width; r->winH = w->Height;
@@ -1207,7 +1278,7 @@ static void apiPrune(void)
         }
         if (obScr && !alive(NULL, obScr)) { obScr = NULL; obPen = -1; }
         if (fbScr && !alive(NULL, fbScr)) { fbScr = NULL; fbWarn = 0; }   /* gone before the warning: no title to name */
-        r->drawn = 0;
+        r->drawn = 0; r->cap = 0; r->capOn = 0;
         dropSave(r);
         r->unit = NULL; r->api = 0;
     }
@@ -1231,6 +1302,11 @@ static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPo
         if (r->drawn && r->live && r->appCur && r->gw == x->hm_Width && r->gh == x->hm_Height && r->bg == bg && r->fg == fg
             && (r->gx != x->hm_X || r->gy != x->hm_Y)
             && !liveRect(r, x->hm_X, x->hm_Y, x->hm_X + x->hm_Width - 1, x->hm_Y + x->hm_Height - 1, 2, 0)) return HCERR_OK;
+        if (r->cap) {
+            /* a swallowed cursor: the app's own fills place ours; the polled position is older than they are */
+            if (r->gw == x->hm_Width && r->gh == x->hm_Height && r->bg == bg && r->fg == fg) { r->appOn = 1; return HCERR_OK; }
+            capLeave(r);
+        }
         if (r->drawn && (r->gx != x->hm_X || r->gy != x->hm_Y || r->gw != x->hm_Width || r->gh != x->hm_Height
                          || r->bg != bg || r->fg != fg)) erase(r);
         /* moved: shown solid, as after a keypress. sgPoll reports every frame: for it only a new cell counts, or its
@@ -1240,6 +1316,7 @@ static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPo
         r->appOn = 1;
     } else if (r) {
         erase(r);
+        capLeave(r);
         if (x->hm_Type == HC_HIDE) r->appOn = 0;
         else drop(r, w);
     }
@@ -1490,7 +1567,7 @@ static void run(void)
     ObtainSemaphore(&sem);
     for (r = recs; r < recs + MAXUNITS; r++)
         if (r->unit) {
-            if (!r->api || alive(r->win, NULL)) erase(r);
+            if (!r->api || alive(r->win, NULL)) { erase(r); if (r->api) capLeave(r); }
             dropSave(r);
             if (!r->api && r->appOn && !r->conShown && !r->pstate) { conWrite(r, "\x9b p", 3); r->conShown = 1; }
         }

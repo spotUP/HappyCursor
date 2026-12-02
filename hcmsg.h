@@ -191,6 +191,15 @@ static UBYTE hcAppMask(const UBYTE *p, WORD w, WORD h, WORD stride, UBYTE bg, UB
     return m;
 }
 
+/* An app's COMPLEMENT RectFill x0,y0..x1,y1 while its cursor fills are swallowed for the cell gx,gy,gw x gh; on: the
+   app's cursor is on there as far as the app knows. 0: not a cursor fill (another size), it is drawn as it is.
+   1: the cursor goes off (the app is about to draw). 2: it comes on at x0,y0, also when the "off" was never seen */
+static int hcSwallow(int on, WORD gx, WORD gy, WORD gw, WORD gh, LONG x0, LONG y0, LONG x1, LONG y1)
+{
+    if (x1 - x0 + 1 != gw || y1 - y0 + 1 != gh) return 0;
+    return on && x0 == gx && y0 == gy ? 1 : 2;
+}
+
 /* A rerun writes its settings into the running copy's port. A copy older than GADGETS has a smaller struct Cfg there,
    and writing a newer field went past its port (SW-8d). Since GADGETS the port's ln_Pri holds sizeof(struct Cfg);
    older copies leave it 0 (MEMF_CLEAR), and then only v1.0's fields (up to still, size old) may be written.
