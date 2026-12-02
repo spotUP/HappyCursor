@@ -15,12 +15,56 @@ struct HcPrefs {
     LONG bars;             /* 0 SCROLL, 1 JUMP */
     LONG still;            /* TYPING: 0 JUMP, 1 STILL */
     LONG quiet;
+    LONG gadgets;          /* string gadgets of other programs get the cursor */
+    LONG api;              /* programs that ask over the port (ARexx scripts for editors) get the cursor */
     WORD ngrad;            /* 0: built-in rainbow */
     ULONG grad[GRADMAX];
+    char excl[HC_EXCLMAX]; /* EXCLUDE: program names, comma separated; empty: none */
 };
 
 /* the defaults HappyCursor starts with (happycursor.c: static struct Cfg cfg) */
-static const struct HcPrefs hcDefaults = { 500, 500, -1, -1, HCP_BLOCK, 2, 0, 1, 0, 16, 400, 11, 0, 0, 0, 0, { 0 } };
+static const struct HcPrefs hcDefaults = { 500, 500, -1, -1, HCP_BLOCK, 2, 0, 1, 0, 16, 400, 11, 0, 1, 0, 1, 1, 0, { 0 }, { 0 } };
+
+/* ---- the EXCLUDE list as text: names with a comma between ---- */
+static WORD hcExCount(const char *l)
+{
+    WORD n = 1;
+    if (!*l) return 0;
+    for (; *l; l++) if (*l == ',') n++;
+    return n;
+}
+
+/* name i into out (HC_EXCLMAX bytes) */
+static void hcExGet(const char *l, WORD i, char *out)
+{
+    while (i > 0 && *l) if (*l++ == ',') i--;
+    while (*l && *l != ',') *out++ = *l++;
+    *out = 0;
+}
+
+static void hcExRemove(char *l, WORD i)
+{
+    char *s = l, *e;
+    while (i > 0 && *s) if (*s++ == ',') i--;
+    for (e = s; *e && *e != ','; e++) ;
+    if (*e) e++; else if (s > l) s--;   /* the last name takes the comma before it */
+    while ((*s++ = *e++) != 0) ;
+}
+
+/* 0 when the name is empty, holds a character the prefs line cannot carry, or the list is full */
+static int hcExAdd(char *l, const char *name)
+{
+    WORD n = 0, k = 0;
+    while (*name == ' ') name++;
+    while (name[k]) { if (name[k] == ',' || name[k] == '"' || name[k] == '*' || (UBYTE)name[k] < ' ') return 0; k++; }
+    while (k > 0 && name[k - 1] == ' ') k--;
+    while (l[n]) n++;
+    if (!k || n + (n > 0) + k >= HC_EXCLMAX) return 0;
+    if (n) l[n++] = ',';
+    while (k--) l[n++] = *name++;
+    l[n] = 0;
+    return 1;
+}
 
 static char *hcNum(char *o, LONG v)
 {
@@ -38,7 +82,8 @@ static char *hcWord(char *o, const char *w)
     return o;
 }
 
-/* the whole line, no newline; out holds 300 bytes; returns the length */
+/* the whole line, no newline; out holds HCP_LINEMAX bytes; returns the length */
+#define HCP_LINEMAX 600
 static WORD hcWrite(const struct HcPrefs *p, char *out)
 {
     static const char *const styles[] = { "BLOCK", "LINE", "UNDERLINE" };
@@ -59,6 +104,9 @@ static WORD hcWrite(const struct HcPrefs *p, char *out)
     o = hcWord(o, p->bars ? " BARS=JUMP" : " BARS=SCROLL");
     o = hcWord(o, p->still ? " TYPING=STILL" : " TYPING=JUMP");
     if (p->quiet) o = hcWord(o, " QUIET");
+    o = hcWord(o, p->gadgets ? " GADGETS=ON" : " GADGETS=OFF");
+    o = hcWord(o, p->api ? " API=ON" : " API=OFF");
+    o = hcWord(o, " EXCLUDE=\""), o = hcWord(o, p->excl), *o++ = '"';   /* quoted: names may hold spaces; empty clears the running copy's list */
     o = hcWord(o, " GRADIENT=");
     o += gradFormat(p->grad, p->ngrad, o);
     *o = 0;

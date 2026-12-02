@@ -29,20 +29,20 @@ static const char *const styleNames[] = { "Block", "Line", "Underline", NULL };
 static const char *const barsNames[] = { "Scroll", "Jump", NULL };
 static const char *const typingNames[] = { "Jump", "Still", NULL };
 static const char *const gradNames[] = { "Built-in Rainbow", "Custom Gradient", NULL };
-static const char *const tabNames[] = { "Presets", "Cursor", "Gradient", NULL };
+static const char *const tabNames[] = { "Presets", "Cursor", "Gradient", "Programs", NULL };
 /* the built-in rainbow as stops, the start point of a custom gradient */
 static const ULONG rainbowStops[] = { 0xFF0000, (17UL << 24) | 0xFFFF00, (33UL << 24) | 0x00FF00, (50UL << 24) | 0x00FFFF,
                                       (67UL << 24) | 0x0000FF, (83UL << 24) | 0xFF00FF };
 #define NSWATCH 12   /* each swatch is at least two font widths: 24 made the window wider than a 640 screen */
 
-enum { ID_STOP = 1, ID_COLOR, ID_POS, ID_ADD, ID_REMOVE, ID_UP, ID_DOWN, ID_MODE, ID_SAVE, ID_USE, ID_CANCEL, ID_PRESET };   /* ID_PRESET + family */
+enum { ID_STOP = 1, ID_COLOR, ID_POS, ID_ADD, ID_REMOVE, ID_UP, ID_DOWN, ID_MODE, ID_SAVE, ID_USE, ID_CANCEL, ID_EXADD, ID_EXREMOVE, ID_PRESET };   /* ID_PRESET + family */
 
 static struct HcPrefs P;
 static Object *oStyle, *oWidth, *oOn, *oOff, *oPen, *oColor, *oRainbow, *oSpeed, *oBars, *oLead, *oJump, *oHeight, *oHop,
-    *oTyping, *oQuiet, *oMode, *oList, *oAdjust, *oPos, *oSwatch[NSWATCH], *oPreset[HCP_NFAMILY], *oApp, *oWin;
+    *oTyping, *oQuiet, *oGadgets, *oApi, *oExList, *oExName, *oMode, *oList, *oAdjust, *oPos, *oSwatch[NSWATCH], *oPreset[HCP_NFAMILY], *oApp, *oWin;
 static const char *presetNames[HCP_NFAMILY][HCP_PRESETMAX + 1];
-static struct Hook rowHook;
-static char rowText[24];
+static struct Hook rowHook, exHook;
+static char rowText[24], exText[HC_EXCLMAX];
 
 static ULONG get1(Object *o, ULONG tag) { ULONG v = 0; GetAttr(tag, o, &v); return v; }
 
@@ -94,7 +94,10 @@ static LONG readLine(char *line, LONG n)
         if (a[16]) P.still = (*(char *)a[16] | 32) == 's';
         if (a[17]) P.pen = *(LONG *)a[17];
         if (a[18]) P.quiet = 1;
-        if (a[19]) { WORD g = gradParse((const UBYTE *)a[19], P.grad); P.ngrad = g < 0 ? 0 : g; r |= 2; }
+        if (a[19]) P.gadgets = (((char *)a[19])[1] | 32) == 'n';   /* ON / OFF */
+        if (a[20]) { WORD g = gradParse((const UBYTE *)a[20], P.grad); P.ngrad = g < 0 ? 0 : g; r |= 2; }
+        if (a[21]) P.api = (((char *)a[21])[1] | 32) == 'n';
+        if ((s = (const char *)a[22]) != NULL && strlen(s) < HC_EXCLMAX) { memset(P.excl, 0, sizeof(P.excl)); strcpy(P.excl, s); }
         FreeArgs(rd);
         r |= 1;
     }
@@ -104,7 +107,7 @@ static LONG readLine(char *line, LONG n)
 
 static void readPrefs(void)
 {
-    static char line[400];
+    static char line[HCP_LINEMAX];
     LONG n;
     P = hcDefaults;
     if ((n = GetVar((STRPTR)HC_PREFSNAME, (STRPTR)line, sizeof(line) - 2, GVF_GLOBAL_ONLY)) > 0) readLine(line, n);
@@ -131,12 +134,14 @@ static void collect(void)
     P.hop = (LONG)get1(oHop, MUIA_Numeric_Value);
     P.still = (LONG)get1(oTyping, UPA_Cycle_Active);
     P.quiet = get1(oQuiet, MUIA_Selected) != 0;
-    /* P.ngrad and P.grad are kept current by the gradient editor; Built-in Rainbow writes GRADIENT=NONE */
+    P.gadgets = get1(oGadgets, MUIA_Selected) != 0;
+    P.api = get1(oApi, MUIA_Selected) != 0;
+    /* P.excl is kept current by the Programs page. P.ngrad and P.grad are kept current by the gradient editor; Built-in Rainbow writes GRADIENT=NONE */
 }
 
 static void store(ULONG save)
 {
-    static char line[320];
+    static char line[HCP_LINEMAX];
     WORD keep = P.ngrad;
     struct MsgPort *port;
     collect();
@@ -151,6 +156,38 @@ static void store(ULONG save)
         BPTR nil = Open((STRPTR) "NIL:", MODE_NEWFILE);
         SystemTags((STRPTR) "HappyCursor", SYS_Input, (ULONG)nil, SYS_Output, 0UL, TAG_DONE);
     }
+}
+
+/* ---- programs that never get the cursor ---- */
+static LONG exFn(struct Hook *h, Object *o, UP_ListCell *c)
+{
+    (void)h, (void)o;
+    hcExGet(P.excl, (WORD)(c->row < 0 ? 0 : c->row), exText);
+    return (LONG)exText;
+}
+
+static void showExclude(LONG active)
+{
+    LONG n = hcExCount(P.excl);
+    SetAttrs(oExList, UPA_List_Count, 0UL, TAG_DONE);   /* as showGradient: redraw at the same count */
+    SetAttrs(oExList, UPA_List_Count, (ULONG)n, TAG_DONE);
+    if (active >= n) active = n - 1;
+    SetAttrs(oExList, UPA_List_Active, (ULONG)active, TAG_DONE);
+}
+
+static void editExclude(ULONG id)
+{
+    LONG i = (LONG)get1(oExList, UPA_List_Active);
+    if (id == ID_EXADD) {
+        const char *s = (const char *)get1(oExName, MUIA_String_Contents);
+        if (!s || !hcExAdd(P.excl, s)) { DisplayBeep(NULL); return; }   /* empty, a comma or quote in it, or the list is full */
+        SetAttrs(oExName, MUIA_String_Contents, (ULONG) "", TAG_DONE);
+        i = hcExCount(P.excl) - 1;
+    } else {
+        if (i < 0 || i >= hcExCount(P.excl)) return;
+        hcExRemove(P.excl, (WORD)i);
+    }
+    showExclude(i);
 }
 
 /* ---- gradient editor ---- */
@@ -282,20 +319,26 @@ static void showPrefs(void)
     SETV(oHop, MUIA_Numeric_Value, P.hop);
     SETV(oTyping, UPA_Cycle_Active, P.still);
     SETV(oQuiet, MUIA_Selected, P.quiet != 0);
+    SETV(oGadgets, MUIA_Selected, P.gadgets != 0);
+    SETV(oApi, MUIA_Selected, P.api != 0);
 #undef SETV
 }
 
 /* preset i of family f into the gadgets: the Quick Preset starts from the defaults, the others from the window */
 static void applyPreset(LONG f, LONG i)
 {
-    static char line[320];
+    static char line[HCP_LINEMAX];
     const char *src = i > 0 && i < HCP_PRESETMAX ? hcFamilies[f].p[i].line : NULL;
-    LONG n = 0, r, quiet;
+    LONG n = 0, r;
+    struct HcPrefs keep;
     if (!src) return;
     while (src[n] && n < (LONG)sizeof(line) - 2) line[n] = src[n], n++;
     collect();
-    quiet = P.quiet;
-    if (f == 0) P = hcDefaults, P.quiet = quiet;   /* QUIET is not part of a look */
+    keep = P;
+    if (f == 0) {   /* QUIET and the Programs page are not part of a look */
+        P = hcDefaults, P.quiet = keep.quiet, P.gadgets = keep.gadgets, P.api = keep.api;
+        memcpy(P.excl, keep.excl, sizeof(P.excl));
+    }
     if (!(r = readLine(line, n))) return;
     if (f == 0 || (r & 2)) SetAttrs(oMode, MUIA_NoNotify, TRUE, UPA_Cycle_Active, (ULONG)(P.ngrad > 0), TAG_DONE);
     showPrefs();
@@ -316,6 +359,10 @@ static Object *check(const char *l, LONG v) { return MUI_NewObject((char *)MUIC_
 static Object *field(const char *s, const char *hint)
 {
     return MUI_NewObject((char *)MUIC_UP_Field, MUIA_String_Contents, (ULONG)s, UPA_Field_Placeholder, (ULONG)hint, MUIA_String_MaxLen, 10UL, TAG_DONE);
+}
+static Object *nameField(const char *hint)
+{
+    return MUI_NewObject((char *)MUIC_UP_Field, MUIA_String_Contents, (ULONG) "", UPA_Field_Placeholder, (ULONG)hint, MUIA_String_MaxLen, 40UL, TAG_DONE);
 }
 static Object *button(const char *s) { return MUI_NewObject((char *)MUIC_UP_Button, UPA_Button_Caption, (ULONG)s, TAG_DONE); }
 /* cards keep their natural height (weight 0); a page's last child, a Rectangle, takes the spare rows the scroll view hands it */
@@ -341,7 +388,9 @@ static Object *form(Object *first, ...)
 static Object *build(void)
 {
     static char penText[8], colText[8];
-    Object *tabs, *pages, *presets, *cursor, *grad, *row, *stopButtons, *bottom, *listGroup, *bAdd, *bRem, *bUp, *bDown, *bSave, *bUse, *bCancel, *root;
+    Object *tabs, *pages, *presets, *cursor, *grad, *programs, *row, *stopButtons, *bottom, *listGroup, *exGroup, *bAdd, *bRem, *bUp, *bDown,
+        *bExAdd, *bExRem, *bSave, *bUse, *bCancel, *root;
+    struct TagItem xt[] = { { UPA_List_RowHook, (ULONG)&exHook }, { UPA_List_Count, 0 }, { UPA_List_MaxRows, 5 }, { TAG_DONE, 0 } };
     struct TagItem st[NSWATCH + 4];
     struct TagItem lt[] = { { UPA_List_RowHook, (ULONG)&rowHook }, { UPA_List_Count, 0 }, { TAG_DONE, 0 } };
     WORD i, n = 0;
@@ -407,7 +456,23 @@ static Object *build(void)
         MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Rectangle, TAG_DONE),
         TAG_DONE);
 
-    pages = MUI_NewObject((char *)MUIC_Group, MUIA_Group_PageMode, TRUE, MUIA_Group_Child, (ULONG)presets, MUIA_Group_Child, (ULONG)cursor, MUIA_Group_Child, (ULONG)grad, TAG_DONE);
+    exGroup = UP_NewList(xt, &oExList);
+    programs = MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
+        MUIA_Group_Child, (ULONG)card("Where the Cursor Shows", form(
+            text("Shell Windows"), text("Always"),
+            text("String Gadgets"), oGadgets = check("Text fields of other programs", P.gadgets),
+            text("Editors"), oApi = check("Programs that ask through ARexx", P.api), NULL)),
+        MUIA_Group_Child, (ULONG)card("Programs Without the Cursor", MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
+            MUIA_Group_Child, (ULONG)exGroup,
+            MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_FillArea, FALSE,
+                MUIA_Group_Child, (ULONG)(oExName = nameField("Program Name")),
+                MUIA_Group_Child, (ULONG)(bExAdd = button("Add")), MUIA_Group_Child, (ULONG)(bExRem = button("Remove")), TAG_DONE),
+            TAG_DONE)),
+        MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Rectangle, TAG_DONE),
+        TAG_DONE);
+
+    pages = MUI_NewObject((char *)MUIC_Group, MUIA_Group_PageMode, TRUE, MUIA_Group_Child, (ULONG)presets, MUIA_Group_Child, (ULONG)cursor, MUIA_Group_Child, (ULONG)grad,
+                          MUIA_Group_Child, (ULONG)programs, TAG_DONE);
     tabs = MUI_NewObject((char *)MUIC_UP_Tabs, UPA_Tabs_Captions, (ULONG)tabNames, TAG_DONE);
     bottom = MUI_NewObject((char *)MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_FillArea, FALSE, MUIA_Group_Child, (ULONG)(bSave = button("Save")),
                            MUIA_Group_Child, (ULONG)(bUse = button("Use")), MUIA_Group_Child, (ULONG)(bCancel = button("Cancel")), TAG_DONE);
@@ -433,6 +498,9 @@ static Object *build(void)
     RET(bRem, MUIA_Pressed, FALSE, ID_REMOVE);
     RET(bUp, MUIA_Pressed, FALSE, ID_UP);
     RET(bDown, MUIA_Pressed, FALSE, ID_DOWN);
+    RET(bExAdd, MUIA_Pressed, FALSE, ID_EXADD);
+    RET(bExRem, MUIA_Pressed, FALSE, ID_EXREMOVE);
+    RET(oExName, MUIA_String_Acknowledge, MUIV_EveryTime, ID_EXADD);
     RET(bSave, MUIA_Pressed, FALSE, ID_SAVE);
     RET(bUse, MUIA_Pressed, FALSE, ID_USE);
     RET(bCancel, MUIA_Pressed, FALSE, ID_CANCEL);
@@ -447,10 +515,13 @@ int main(void)
     if (!(MUIMasterBase = OpenLibrary((STRPTR)MUIMASTER_NAME, 19))) return RETURN_FAIL;
     rowHook.h_Entry = (__typeof__(rowHook.h_Entry))(void (*)(void))HookEntry;
     rowHook.h_SubEntry = (__typeof__(rowHook.h_SubEntry))(void (*)(void))rowFn;
+    exHook.h_Entry = rowHook.h_Entry;
+    exHook.h_SubEntry = (__typeof__(exHook.h_SubEntry))(void (*)(void))exFn;
     readPrefs();
     if (build()) {
         showGradient(0);   /* Built-in Rainbow shows its stops, ready to edit */
         showStop(0);
+        showExclude(0);
         SetAttrs(oWin, MUIA_Window_Open, TRUE, TAG_DONE);
         if (!get1(oWin, MUIA_Window_Open)) PutStr((STRPTR) "HappyCursorPrefs: the window does not open (larger than the screen?)\n");
         else for (rc = RETURN_OK;;) {
@@ -459,6 +530,7 @@ int main(void)
             if (id == ID_SAVE || id == ID_USE) { store(id == ID_SAVE); break; }
             if (id == ID_STOP) showStop((LONG)get1(oList, UPA_List_Active));
             else if (id >= ID_COLOR && id <= ID_DOWN) editStop(id);
+            else if (id == ID_EXADD || id == ID_EXREMOVE) editExclude(id);
             else if (id >= ID_PRESET && id < ID_PRESET + HCP_NFAMILY) applyPreset((LONG)(id - ID_PRESET), (LONG)get1(oPreset[id - ID_PRESET], UPA_Cycle_Active));
             if (sigs && (sigs = Wait(sigs | SIGBREAKF_CTRL_C)) & SIGBREAKF_CTRL_C) break;
         }

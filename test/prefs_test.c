@@ -30,11 +30,18 @@ static int inTemplate(const char *key, int keyed)
    (as readLine in HappyCursorPrefs.c) */
 static void readOnto(const char *line, struct HcPrefs *p)
 {
-    char buf[400], *w;
+    char buf[HCP_LINEMAX], *w, *next;
     strcpy(buf, line);
-    for (w = strtok(buf, " "); w; w = strtok(NULL, " ")) {
-        char *v = strchr(w, '=');
+    for (w = buf; *w; w = next) {   /* words end at a space outside quotes */
+        char *v, *e = w;
+        int quoted = 0;
+        for (; *e && (quoted || *e != ' '); e++) if (*e == '"') quoted = !quoted;
+        next = *e ? e + 1 : e;
+        *e = 0;
+        if (!*w) continue;
+        v = strchr(w, '=');
         if (v) *v++ = 0;
+        if (v && *v == '"') { v++; if (e > v && e[-1] == '"') e[-1] = 0; }
         CHECK(inTemplate(w, v != NULL), "word %s not in HC_TEMPLATE as %s", w, v ? "/K" : "/S");
         if (!v) {
             if (!strcmp(w, "RAINBOW")) p->rainbow = 1;
@@ -54,6 +61,9 @@ static void readOnto(const char *line, struct HcPrefs *p)
         else if (!strcmp(w, "LEAD")) p->lead = atoi(v);
         else if (!strcmp(w, "BARS")) p->bars = v[0] == 'J';
         else if (!strcmp(w, "TYPING")) p->still = v[0] == 'S';
+        else if (!strcmp(w, "GADGETS")) p->gadgets = !strcmp(v, "ON");
+        else if (!strcmp(w, "API")) p->api = !strcmp(v, "ON");
+        else if (!strcmp(w, "EXCLUDE")) { memset(p->excl, 0, sizeof p->excl); strcpy(p->excl, v); }
         else if (!strcmp(w, "GRADIENT")) { p->ngrad = gradParse((const UBYTE *)v, p->grad); CHECK(p->ngrad >= 0, "GRADIENT=%s refused", v); }
     }
 }
@@ -66,7 +76,7 @@ static void readLine(const char *line, struct HcPrefs *p)
 
 static void roundTrip(const struct HcPrefs *in, const char *name)
 {
-    char line[300];
+    char line[HCP_LINEMAX];
     struct HcPrefs out, want = *in;
     int i;
     for (i = want.ngrad > 0 ? want.ngrad : 0; i < GRADMAX; i++) want.grad[i] = 0; /* stops past ngrad are never written */
@@ -80,17 +90,55 @@ int main(void)
 {
     struct HcPrefs p = hcDefaults;
     ULONG st[GRADMAX], tab[GRADLEN];
-    char txt[GRADMAX * 10 + 1], line[300];
+    char txt[GRADMAX * 10 + 1], line[HCP_LINEMAX];
     WORD n, i;
 
     roundTrip(&p, "defaults");
     hcWrite(&p, line);
-    CHECK(!strcmp(line, "ON=500 OFF=500 STYLE=BLOCK WIDTH=2 COLOR=NONE NORAINBOW SPEED=1 NOJUMP HEIGHT=16 HOP=400 LEAD=11 BARS=SCROLL TYPING=JUMP GRADIENT=NONE"),
+    /* = happycursor.c: static struct Cfg cfg, in the units of the line (ON/OFF 25 ticks, HOP 40 half ticks of 20 ms) */
+    CHECK(!strcmp(line, "ON=500 OFF=500 STYLE=BLOCK WIDTH=2 COLOR=NONE NORAINBOW SPEED=1 NOJUMP HEIGHT=16 HOP=400 LEAD=11 BARS=SCROLL TYPING=STILL"
+                        " GADGETS=ON API=ON EXCLUDE=\"\" GRADIENT=NONE"),
           "defaults line: %s", line);
+    {   /* every word of the template is written by hcWrite or is one the prefs line never needs */
+        static const char *const never[] = { "RATE", "RAINBOW", "JUMP", "QUIT", "PEN", "QUIET", NULL };   /* RATE is ON and OFF in one; the switches are written as NORAINBOW, NOJUMP or not at all */
+        char t[] = HC_TEMPLATE, *w, *sp;
+        for (w = strtok_r(t, ",", &sp); w; w = strtok_r(NULL, ",", &sp)) {
+            char key[32];
+            int k, skip = 0;
+            size_t len = strcspn(w, "/");
+            memcpy(key, w, len), key[len] = 0;
+            for (k = 0; never[k]; k++) if (!strcmp(never[k], key)) skip = 1;
+            if (!skip) { char *at = strstr(line, key); CHECK(at && (at == line || at[-1] == ' '), "template word %s is not in the defaults line", key); }
+        }
+    }
     p.on = 300, p.off = 700, p.pen = 3, p.rgb = 0x12AB0F, p.style = HCP_UNDERLINE, p.width = 4, p.rainbow = 1, p.speed = 3;
-    p.jump = 1, p.height = 6, p.hop = 240, p.lead = -5, p.bars = 1, p.still = 1, p.quiet = 1;
+    p.jump = 1, p.height = 6, p.hop = 240, p.lead = -5, p.bars = 1, p.still = 0, p.quiet = 1;
+    p.gadgets = 0, p.api = 0, strcpy(p.excl, "Shell Process,ed,More");   /* a name with a space: the line quotes the list */
     p.ngrad = 3, p.grad[0] = 0x00FF0000, p.grad[1] = (33UL << 24) | 0x00FF00, p.grad[2] = (100UL << 24) | 0x0000FF;
     roundTrip(&p, "everything set");
+    hcWrite(&p, line);
+    CHECK(strstr(line, " TYPING=JUMP QUIET GADGETS=OFF API=OFF EXCLUDE=\"Shell Process,ed,More\" GRADIENT=") != NULL, "everything line: %s", line);
+    {   /* the longest line fits the buffers (HCP_LINEMAX here, pline in happycursor.c) */
+        struct HcPrefs big = p;
+        WORD k;
+        big.on = big.off = 10000, big.pen = 255, big.hop = 10000, big.lead = -100, big.ngrad = GRADMAX;
+        for (k = 0; k < GRADMAX; k++) big.grad[k] = ((ULONG)(100 - k) << 24) | 0xFFFFFF;
+        memset(big.excl, 'x', HC_EXCLMAX - 1), big.excl[HC_EXCLMAX - 1] = 0;
+        CHECK(hcWrite(&big, line) < 560, "longest line is %d characters", (int)strlen(line));
+    }
+    {   /* the EXCLUDE list as the Programs page edits it */
+        char l[HC_EXCLMAX] = "", name[HC_EXCLMAX], longName[HC_EXCLMAX + 4];
+        CHECK(hcExCount(l) == 0, "empty list counts %d", hcExCount(l));
+        CHECK(hcExAdd(l, " Shell Process ") && hcExAdd(l, "ed") && hcExAdd(l, "More") && !strcmp(l, "Shell Process,ed,More"), "add: %s", l);
+        CHECK(!hcExAdd(l, "") && !hcExAdd(l, "  ") && !hcExAdd(l, "a,b") && !hcExAdd(l, "a\"b") && !strcmp(l, "Shell Process,ed,More"), "bad name taken: %s", l);
+        memset(longName, 'y', sizeof longName - 1), longName[sizeof longName - 1] = 0;
+        CHECK(!hcExAdd(l, longName), "name past the list size taken");
+        hcExGet(l, 1, name);
+        CHECK(hcExCount(l) == 3 && !strcmp(name, "ed"), "count %d, name 1 %s", hcExCount(l), name);
+        hcExRemove(l, 1); CHECK(!strcmp(l, "Shell Process,More"), "remove middle: %s", l);
+        hcExRemove(l, 1); CHECK(!strcmp(l, "Shell Process"), "remove last: %s", l);
+        hcExRemove(l, 0); CHECK(!l[0] && hcExCount(l) == 0, "remove only: %s", l);
+    }
 
     /* gradient text */
     CHECK(gradParse((const UBYTE *)"NONE", st) == 0, "NONE");
@@ -131,7 +179,7 @@ int main(void)
                 CHECK(e[k].line != NULL && strlen(e[k].name) <= 20, "%s / %s: no line or name too long", hcFamilies[f].label, e[k].name);
                 if (!e[k].line) continue;
                 if (f > 0) q.style = HCP_UNDERLINE, q.width = 7, q.on = q.off = 1000, q.rgb = 0x123456, q.rainbow = 1, q.speed = 5, q.jump = 1,
-                           q.height = 20, q.hop = 300, q.still = 1, q.bars = 1, q.ngrad = 2, q.grad[0] = 0x0000FF, q.grad[1] = (50UL << 24) | 0xFFFFFF;
+                           q.height = 20, q.hop = 300, q.still = 0, q.bars = 1, q.ngrad = 2, q.grad[0] = 0x0000FF, q.grad[1] = (50UL << 24) | 0xFFFFFF;
                 {   /* a part preset must change the defaults or a window set otherwise */
                     struct HcPrefs before = q;
                     readOnto(e[k].line, &q);
