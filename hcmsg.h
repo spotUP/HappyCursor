@@ -234,6 +234,32 @@ static int hcExcluded(const char *list, const char *name, int n)
    pixel width of the visible text (vis), of the text left of the cursor (pre) and of the cursor's character (cw),
    and the font height fh. The cell stays inside the box. 0 when the box is empty */
 enum { HCJ_LEFT, HCJ_CENTER, HCJ_RIGHT };
+/* ReadArgs refuses a keyword with nothing after its '=': a bare EXCLUDE= (any case, a whole word) becomes
+ * EXCLUDE="" in out (max bytes, newline ended). Returns the length; 0: no bare word in the line or no room, the
+ * line is used as it is.
+ * shortcut: an EXCLUDE= inside a quoted value is rewritten too, upgrade when an option takes free text. */
+static LONG hcBareExclude(const char *in, char *out, LONG max)
+{
+    static const char key[] = "EXCLUDE=";
+    const char *s = in;
+    LONG n = 0, hit = 0;
+    while (*s && *s != '\n') {
+        WORD k = 0;
+        if (s == in || s[-1] == ' ' || s[-1] == '\t')
+            while (key[k] && (key[k] == '=' ? s[k] == '=' : (s[k] & 0xDF) == key[k])) k++;
+        if (k == 8 && (s[8] == ' ' || s[8] == '\t' || s[8] == '\n' || !s[8])) {
+            if (n + 12 >= max) return 0;
+            while (k--) out[n++] = *s++;
+            out[n++] = '"', out[n++] = '"', hit = 1;
+        } else {
+            if (n + 2 >= max) return 0;
+            out[n++] = *s++;
+        }
+    }
+    out[n++] = '\n', out[n] = 0;
+    return hit ? n : 0;
+}
+
 static int hcSgCell(WORD l, WORD t, WORD bw, WORD bh, WORD just, WORD vis, WORD pre, WORD cw, WORD fh, WORD *c)
 {
     WORD x;

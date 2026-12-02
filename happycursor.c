@@ -181,6 +181,8 @@ static int hcCfgFits(LONG pri, LONG old, LONG end);
 static LONG toCfg(LONG *a, struct Cfg *c);
 static int merge(struct Cfg *t, struct Cfg *c, LONG pri);
 static LONG readPrefs(struct Cfg *pc);
+static struct RDArgs *readCli(LONG *a);
+static void freeCli(struct RDArgs *rd);
 static UBYTE pline[600];            /* ENV:HappyCursor.prefs */
 #define NOTGIVEN { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1, 0, -1, -1, 0, { 0 }, -1, 0, { 1 } }   /* 0 / -2 / -1 / 0x7fff / 1: not given */
 
@@ -200,15 +202,15 @@ LONG entry(void)
         return 0;
     } else {
         LONG a[HC_NARGS] = { 0 };
-        struct RDArgs *rd = ReadArgs(HC_TEMPLATE, a, NULL);
+        struct RDArgs *rd = readCli(a);
         struct Cfg c = NOTGIVEN, pc = NOTGIVEN;
         struct HappyPort *bp;
         UBYTE old = 0;   /* a word given to a running copy that predates it */
         quiet = rd ? a[18] != 0 : hasQuiet((UBYTE *)GetArgStr());   /* a bad line still honours QUIET */
         if (readPrefs(&pc)) quiet = 1;   /* the prefs line first; the CLI words go on top of it */
-        if (!rd) { if (!quiet) { PrintFault(IoErr(), "HappyCursor"); PutStr(usage); } CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
+        if (!rd) { if (!quiet) { PrintFault(IoErr(), "HappyCursor"); PutStr(usage); } freeCli(NULL); CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
         rc = toCfg(a, &c);
-        if (rc) { say("HappyCursor: bad PEN, COLOR, STYLE, BARS, TYPING, GADGETS, GRADIENT, API or EXCLUDE\n"); say(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
+        if (rc) { say("HappyCursor: bad PEN, COLOR, STYLE, BARS, TYPING, GADGETS, GRADIENT, API or EXCLUDE\n"); say(usage); freeCli(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
         Forbid();
         bp = (struct HappyPort *)FindPort(PORTNAME);
         if (bp && a[9]) Signal(bp->mp.mp_SigTask, SIGBREAKF_CTRL_C);
@@ -241,7 +243,7 @@ LONG entry(void)
             if (CreateNewProc(tags)) cli->cli_Module = 0;
             else { isChild = 0; say("HappyCursor: cannot start\n"); rc = RETURN_FAIL; }
         }
-        FreeArgs(rd);
+        freeCli(rd);
     }
     CloseLibrary((struct Library *)DOSBase);
     return rc;
@@ -324,6 +326,24 @@ static LONG toCfg(LONG *a, struct Cfg *c)
         if (s[i] || s[0] == 1) { c->excl[0] = 1; rc = RETURN_ERROR; }   /* too long */
     }
     return rc;
+}
+
+/* the command line through HC_TEMPLATE; a bare EXCLUDE= goes in as EXCLUDE="" (hcBareExclude), which needs a
+ * source buffer of our own */
+static struct RDArgs *cliSrc;
+static struct RDArgs *readCli(LONG *a)
+{
+    static char line[600];
+    LONG n = hcBareExclude((const char *)GetArgStr(), line, sizeof line);
+    if (!n || !(cliSrc = AllocDosObject(DOS_RDARGS, NULL))) return ReadArgs(HC_TEMPLATE, a, NULL);
+    cliSrc->RDA_Source.CS_Buffer = (UBYTE *)line, cliSrc->RDA_Source.CS_Length = n, cliSrc->RDA_Flags |= RDAF_NOPROMPT;
+    return ReadArgs(HC_TEMPLATE, a, cliSrc);
+}
+
+static void freeCli(struct RDArgs *rd)
+{
+    if (rd) FreeArgs(rd);
+    if (cliSrc) FreeDosObject(DOS_RDARGS, cliSrc), cliSrc = NULL;
 }
 
 /* ENV:HappyCursor.prefs through HC_TEMPLATE into pc; a bad line is ignored whole; returns its QUIET */
