@@ -106,6 +106,13 @@ static BeginIOFn oldBeginIO;
 static CloseFn oldClose;
 static struct IOStdReq *bgreq;
 static volatile LONG inPatch;
+typedef void (*RectFillFn)(__reg("a1") struct RastPort *, __reg("d0") LONG, __reg("d1") LONG, __reg("d2") LONG,
+                           __reg("d3") LONG, __reg("a6") struct Library *);
+#define LVO_RECTFILL (-306)
+static RectFillFn oldRectFill;
+static struct Task *mainTask;        /* ours draws under sem itself */
+static struct Layer *pendL;          /* a COMPLEMENT RectFill newRectFill could not follow at once (under Disable) */
+static WORD pendX, pendY, pendW, pendH;
 /* TYPING=STILL: 600 ms on the ground after a write (owner: one frame was shorter than the gap between keys) */
 #define STILLHOLD 30
 #define LEAD 11   /* low resolution pixels the copper starts left of the cursor; measured on the rig (FS-UAE AGA 640x256), see README, RAINBOW */
@@ -489,6 +496,42 @@ static void rbRemove(void)
     }
     if (rbExcl) ReleasePen(rbScr->ViewPort.ColorMap, rbPen);
     rbScr = NULL; rbList = NULL; rbPen = -1; rbY0 = -1; rbExcl = 0;
+}
+
+/* An app's own complement cursor moves ours in the same call. CygnusEd 4.20 toggles its cursor with a COMPLEMENT
+   RectFill of one cell, off at the old cell, then on at the new one (graphics probe, rig 32, 2026-12-02). Before,
+   ours followed HappyCED.rexx's polled report 0 to 7 frames (1.7 on average) after the app's cursor had left the
+   cell, and all that time the app's white cursor showed ("i see the white cursor leaking through when i move the
+   cursor"). Under sem; the caller has just drawn */
+static void follow(struct Layer *l, WORD x, WORD y, WORD w, WORD h)
+{
+    struct Rec *r;
+    WORD active;
+    for (r = recs; r < recs + MAXUNITS; r++)
+        if (r->unit && r->api && r->live && r->own && r->appOn && r->win->WLayer == l) break;
+    if (r == recs + MAXUNITS || w != r->gw || h != r->gh) return;
+    active = r->win == IntuitionBase->ActiveWindow;
+    if ((x != r->gx || y != r->gy) && liveRect(r, x, y, x + w - 1, y + h - 1, 2, 0)) {
+        erase(r);   /* the app's cursor is on at a new cell: ours goes there, solid, as after a report */
+        r->gx = x; r->gy = y; r->away = 0; r->off = 0; r->hold = cfg.on; r->typed = STILLHOLD;
+    }
+    /* our cell: the app's cursor went off under ours, and draw() takes ours away until that cursor is back */
+    if (!cfg.rainbow || !active || rbScr == r->win->WScreen) { noCop = 1; draw(r, active); noCop = 0; }
+}
+
+static void newRectFill(__reg("a1") struct RastPort *rp, __reg("d0") LONG x0, __reg("d1") LONG y0, __reg("d2") LONG x1,
+                        __reg("d3") LONG y1, __reg("a6") struct Library *g)
+{
+    inPatch++;
+    oldRectFill(rp, x0, y0, x1, y1, g);
+    if ((rp->DrawMode & COMPLEMENT) && rp->Layer && x1 - x0 < 64 && y1 - y0 < 64 && FindTask(NULL) != mainTask) {
+        /* the app may hold its layer, which our main loop could be waiting for under sem: no wait here; the main
+           loop takes the call over at its next frame.
+           shortcut: one call kept; a second before that frame replaces it (the latest is the app's new cell) */
+        if (AttemptSemaphore(&sem)) { follow(rp->Layer, x0, y0, x1 - x0 + 1, y1 - y0 + 1); ReleaseSemaphore(&sem); }
+        else { Disable(); pendX = x0; pendY = y0; pendW = x1 - x0 + 1; pendH = y1 - y0 + 1; pendL = rp->Layer; Enable(); }
+    }
+    inPatch--;
 }
 
 static void newBeginIO(__reg("a1") struct IORequest *io, __reg("a6") struct Device *dev)
@@ -995,6 +1038,11 @@ static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPo
         if (!r) return HCERR_FULL;
         bg = x->hm_BgPen < 0 ? (WORD)w->RPort->BgPen : x->hm_BgPen;
         fg = x->hm_FgPen < 0 ? (WORD)w->RPort->FgPen : x->hm_FgPen;
+        /* a report of a cell without the app's own cursor while ours lies on it is stale: the script read the
+           position before the app moved on, and follow() has moved ours since */
+        if (r->drawn && r->live && r->appCur && r->gw == x->hm_Width && r->gh == x->hm_Height && r->bg == bg && r->fg == fg
+            && (r->gx != x->hm_X || r->gy != x->hm_Y)
+            && !liveRect(r, x->hm_X, x->hm_Y, x->hm_X + x->hm_Width - 1, x->hm_Y + x->hm_Height - 1, 2, 0)) return HCERR_OK;
         if (r->drawn && (r->gx != x->hm_X || r->gy != x->hm_Y || r->gw != x->hm_Width || r->gh != x->hm_Height
                          || r->bg != bg || r->fg != fg)) erase(r);
         if (!r->drawn) { r->hold = cfg.on; r->typed = STILLHOLD; }   /* moved: shown solid, as after a keypress */
@@ -1075,6 +1123,8 @@ static void run(void)
     Forbid();
     oldBeginIO = (BeginIOFn)SetFunction((struct Library *)con, DEV_BEGINIO, (APTR)newBeginIO);
     oldClose = (CloseFn)SetFunction((struct Library *)con, LIB_CLOSE, (APTR)newClose);
+    mainTask = FindTask(NULL);
+    oldRectFill = (RectFillFn)SetFunction((struct Library *)GfxBase, LVO_RECTFILL, (APTR)newRectFill);
     AddPort(&bp->mp);
     Permit();
 
@@ -1100,6 +1150,11 @@ static void run(void)
         act = IntuitionBase->ActiveWindow;
         apiPrune();
         { struct Message *mn; while ((mn = GetMsg(&bp->mp))) apiMsg(mn); }
+        if (pendL) {
+            struct Layer *l; WORD px, py, pw, ph;
+            Disable(); l = pendL; px = pendX; py = pendY; pw = pendW; ph = pendH; pendL = NULL; Enable();
+            follow(l, px, py, pw, ph);
+        }
         if (!cfg.rainbow) rbRemove();
         else if (rbList && (n = rbSteps(&rbAcc, &rbCount, d, cfg.hop, cfg.speed))) {   /* scroll the rainbow, at HOP's pace */
             if (cfg.bars == BARS_JUMP) { for (rbShift += n << 2; rbShift >= WHEEL; rbShift -= WHEEL) ; }   /* a full turn in 48 steps */
@@ -1151,9 +1206,11 @@ static void run(void)
     ReleaseSemaphore(&sem);
     for (;;) {
         Forbid();
-        if (vec(con, DEV_BEGINIO) == (APTR)newBeginIO && vec(con, LIB_CLOSE) == (APTR)newClose) {
+        if (vec(con, DEV_BEGINIO) == (APTR)newBeginIO && vec(con, LIB_CLOSE) == (APTR)newClose
+            && vec((struct Device *)GfxBase, LVO_RECTFILL) == (APTR)newRectFill) {
             SetFunction((struct Library *)con, DEV_BEGINIO, (APTR)oldBeginIO);
             SetFunction((struct Library *)con, LIB_CLOSE, (APTR)oldClose);
+            SetFunction((struct Library *)GfxBase, LVO_RECTFILL, (APTR)oldRectFill);
             break;
         }
         Permit();
