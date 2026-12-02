@@ -31,6 +31,9 @@
 #include <devices/conunit.h>
 #include <intuition/intuitionbase.h>
 #include <intuition/screens.h>
+#include <intuition/classes.h>
+#include <intuition/sghooks.h>
+#include <intuition/gadgetclass.h>
 #include <graphics/gfxbase.h>
 #include <graphics/gfxmacros.h>
 #include <graphics/copper.h>
@@ -65,6 +68,7 @@ struct Cfg {
     WORD bars;                /* RAINBOW bars: BARS_SCROLL ping-pong, BARS_JUMP ride with the hopping cursor */
     WORD still;               /* TYPING=STILL: no hop while typing or output arrives */
     WORD quiet;               /* QUIET: the running copy writes no warning to the shell either */
+    WORD gadgets;             /* GADGETS=ON: our cursor in the active Intuition string gadget */
 };
 struct HappyPort { struct MsgPort mp; struct Cfg cfg; };
 
@@ -99,7 +103,8 @@ typedef BPTR (*CloseFn)(__reg("a1") struct IORequest *, __reg("a6") struct Devic
 static const char usage[] =
     "HappyCursor RATE=<ms> ON=<ms> OFF=<ms> PEN=<n> COLOR=#RRGGBB|<n>|NONE\n"
     "  STYLE=BLOCK|LINE|UNDERLINE WIDTH=<px> RAINBOW NORAINBOW SPEED=<ticks>\n"
-    "  JUMP NOJUMP HEIGHT=<px> HOP=<ms> LEAD=<px> BARS=SCROLL|JUMP TYPING=JUMP|STILL QUIET QUIT\n";
+    "  JUMP NOJUMP HEIGHT=<px> HOP=<ms> LEAD=<px> BARS=SCROLL|JUMP TYPING=JUMP|STILL QUIET\n"
+    "  GADGETS=ON|OFF QUIT\n";
 static struct SignalSemaphore sem;
 static struct Rec recs[MAXUNITS];
 static BeginIOFn oldBeginIO;
@@ -116,7 +121,7 @@ static WORD pendX, pendY, pendW, pendH;
 /* TYPING=STILL: 600 ms on the ground after a write (owner: one frame was shorter than the gap between keys) */
 #define STILLHOLD 30
 #define LEAD 11   /* low resolution pixels the copper starts left of the cursor; measured on the rig (FS-UAE AGA 640x256), see README, RAINBOW */
-static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 1, 0, 16, 40, LEAD, BARS_SCROLL, 0, 0 };
+static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 1, 0, 16, 40, LEAD, BARS_SCROLL, 0, 0, 1 };
 static UBYTE isChild;
 static struct Device *libCon;         /* the device our own OpenDevice gave: CloseDevice needs it back */
 /* rainbow state: one screen, one pen, one cursor at a time */
@@ -136,6 +141,8 @@ static LONG fbRgb = -1;
 static UBYTE fbWarn;                /* userPen runs in the patch too: the main loop writes the warning */
 static WORD fbPen = -1;             /* COLOR fallback: the nearest pen visible on the background, -1 = stock pen */
 static ULONG fbPal[256];            /* the screen's pens for colVisible; static, the patch runs on small caller stacks */
+static struct MsgPort sgOwner;      /* the owner of the string gadget's API record: never a real port */
+static struct { struct TextFont *font; WORD x0, y0, x1, y1; UBYTE c; } sg;   /* that gadget: font, box, the char under the cursor */
 
 static void run(void);
 static LONG romConsole(void);
@@ -166,11 +173,11 @@ LONG entry(void)
         return 0;
     } else {
         /* 0 RATE 1 ON 2 OFF 3 COLOR 4 STYLE 5 WIDTH 6 RAINBOW 7 NORAINBOW 8 SPEED 9 QUIT
-           10 JUMP 11 NOJUMP 12 HEIGHT 13 HOP 14 LEAD 15 BARS 16 TYPING 17 PEN 18 QUIET */
-        LONG a[19] = { 0 };
+           10 JUMP 11 NOJUMP 12 HEIGHT 13 HOP 14 LEAD 15 BARS 16 TYPING 17 PEN 18 QUIET 19 GADGETS */
+        LONG a[20] = { 0 };
         struct RDArgs *rd = ReadArgs("RATE/K/N,ON/K/N,OFF/K/N,COLOR/K,STYLE/K,WIDTH/K/N,RAINBOW/S,NORAINBOW/S,SPEED/K/N,QUIT/S,"
-                                     "JUMP/S,NOJUMP/S,HEIGHT/K/N,HOP/K/N,LEAD/K/N,BARS/K,TYPING/K,PEN/K/N,QUIET/S", a, NULL);
-        struct Cfg c = { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1 };   /* 0 / -2 / -1 / 0x7fff: not given */
+                                     "JUMP/S,NOJUMP/S,HEIGHT/K/N,HOP/K/N,LEAD/K/N,BARS/K,TYPING/K,PEN/K/N,QUIET/S,GADGETS/K", a, NULL);
+        struct Cfg c = { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1, 0, -1 };   /* 0 / -2 / -1 / 0x7fff: not given */
         struct HappyPort *bp;
         quiet = rd ? a[18] != 0 : hasQuiet((UBYTE *)GetArgStr());   /* a bad line still honours QUIET */
         if (!rd) { if (!quiet) { PrintFault(IoErr(), "HappyCursor"); PutStr(usage); } CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
@@ -205,7 +212,12 @@ LONG entry(void)
             c.still = (s[0] | 32) == 's' ? 1 : (s[0] | 32) == 'j' ? 0 : -1;
             if (c.still < 0) rc = RETURN_ERROR;
         }
-        if (rc) { say("HappyCursor: bad PEN, COLOR, STYLE, BARS or TYPING\n"); say(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
+        if (a[19]) {
+            UBYTE *s = (UBYTE *)a[19];
+            c.gadgets = (s[0] | 32) != 'o' ? -1 : (s[1] | 32) == 'n' ? 1 : (s[1] | 32) == 'f' ? 0 : -1;   /* ON / OFF */
+            if (c.gadgets < 0) rc = RETURN_ERROR;
+        }
+        if (rc) { say("HappyCursor: bad PEN, COLOR, STYLE, BARS, TYPING or GADGETS\n"); say(usage); FreeArgs(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
         Forbid();
         bp = (struct HappyPort *)FindPort(PORTNAME);
         if (bp && a[9]) Signal(bp->mp.mp_SigTask, SIGBREAKF_CTRL_C);
@@ -228,6 +240,7 @@ LONG entry(void)
             if (c.bars >= 0) t->bars = c.bars;
             if (c.still >= 0) t->still = c.still;
             t->quiet = (WORD)quiet;   /* each run says whether the running copy may warn */
+            if (c.gadgets >= 0) t->gadgets = c.gadgets;
         }
         Permit();
         if (bp) say(a[9] ? "HappyCursor: stopping\n" : "HappyCursor: running copy updated\n");
@@ -457,10 +470,26 @@ static int fill(struct Rec *r)
     return 1;
 }
 
+/* the cell of drawn API record r still shows what fill() drew. shortcut: planar and 8-bit screens only; deeper
+   ones answer yes unchecked */
+static int intact(struct Rec *r)
+{
+    struct RastPort rp = *r->win->RPort, trp;
+    WORD wd = r->x1 - r->x0 + 1, ht = r->y1 - r->y0 + 1;
+    LONG i, n = (LONG)((wd + 15) & ~15) * ht;
+    UBYTE *now = r->pix + (LONG)r->sw * r->sh;
+    if (r->sd > 8) return 1;
+    rp.Mask = 0xff;
+    InitRastPort(&trp); trp.BitMap = r->tmp;
+    ReadPixelArray8(&rp, r->x0, r->y0, r->x1, r->y1, now, &trp);
+    for (i = 0; i < n; i++) if (now[i] != r->pix[i]) return 0;
+    return 1;
+}
+
 static void erase(struct Rec *r)
 {
     struct Window *w;
-    struct RastPort rp, srp, trp;
+    struct RastPort rp, srp;
     if (!r->drawn) return;
     r->drawn = 0;
     w = r->win;
@@ -469,16 +498,8 @@ static void erase(struct Rec *r)
     if (r->live) { liveErase(r); return; }
     rp = *w->RPort; rp.Mask = 0xff;
     /* an API app may have drawn over our cell without HC_HIDE first (an ARexx client cannot wait for one): the
-       saved pixels go back only while the cell still shows what fill() drew, else they would wipe the app's new ones.
-       shortcut: planar and 8-bit screens only; deeper ones restore unchecked */
-    if (r->api && r->sd <= 8) {
-        WORD wd = r->x1 - r->x0 + 1, ht = r->y1 - r->y0 + 1;
-        LONG i, n = (LONG)((wd + 15) & ~15) * ht;
-        UBYTE *now = r->pix + (LONG)r->sw * r->sh;
-        InitRastPort(&trp); trp.BitMap = r->tmp;
-        ReadPixelArray8(&rp, r->x0, r->y0, r->x1, r->y1, now, &trp);
-        for (i = 0; i < n; i++) if (now[i] != r->pix[i]) return;
-    }
+       saved pixels go back only while the cell still shows what fill() drew, else they would wipe the app's new ones */
+    if (r->api && !intact(r)) return;
     InitRastPort(&srp); srp.BitMap = r->save;
     ClipBlit(&srp, 0, 0, &rp, r->x0, r->y0, r->x1 - r->x0 + 1, r->y1 - r->y0 + 1, 0xc0);
 }
@@ -833,11 +854,24 @@ static void hopShape(WORD *lift, WORD *squash)
     } else if (u < air + (cfg.hop >> 3) + 1) *squash = 1;
 }
 
+/* Intuition draws its own cursor in the active string gadget and has no switch for it: paint the character under
+   it the way Intuition draws an uncovered one, so fill() saves (and erase() puts back) the clean cell */
+static void sgClean(struct Rec *r)
+{
+    struct RastPort rp = *r->win->RPort;
+    SetFont(&rp, sg.font);
+    SetSoftStyle(&rp, 0, 0xff);
+    SetABPenDrMd(&rp, r->fg, r->bg, JAM2);
+    rp.Mask = 0xff;
+    Move(&rp, r->gx, r->gy + sg.font->tf_Baseline);
+    Text(&rp, (STRPTR)&sg.c, 1);
+}
+
 /* draw the cursor where it belongs now; a drawn cursor whose shape changed is erased first */
 static void draw(struct Rec *r, int active)
 {
     struct Window *w;
-    WORD x, y, wd = cfg.width, pen, x0, y0, x1, y1, lift = 0, sq = 0, rb = 0;
+    WORD x, y, wd = cfg.width, pen, x0, y0, x1, y1, lift = 0, sq = 0, rb = 0, lx0, ly0, lx1, ly1;
     if (!r->api) {   /* a console: its cell from the ConUnit now; an API record holds the cell last reported */
         struct ConUnit *cu = (struct ConUnit *)r->unit;
         /* cu_XCP/cu_YCP give the stock cursor's cell on the ROM console (rigtest 'block matches stock cursor').
@@ -846,6 +880,8 @@ static void draw(struct Rec *r, int active)
         r->gx = cu->cu_XROrigin + cu->cu_XCP * cu->cu_XRSize; r->gy = cu->cu_YROrigin + cu->cu_YCP * cu->cu_YRSize;
     }
     w = r->win; x = r->gx; y = r->gy;
+    if (r->owner == &sgOwner) { lx0 = sg.x0; ly0 = sg.y0; lx1 = sg.x1; ly1 = sg.y1; }   /* a hop stays inside the gadget, off its bevel */
+    else { lx0 = w->BorderLeft; ly0 = w->BorderTop; lx1 = w->Width - w->BorderRight - 1; ly1 = w->Height - w->BorderBottom - 1; }
     x0 = x; y0 = y; x1 = x + r->gw - 1; y1 = y + r->gh - 1;
     if (cfg.style == LINE && wd < r->gw) x1 = x + wd - 1;
     if (cfg.style == UNDERLINE && wd < r->gh) y0 = y1 - wd + 1;
@@ -857,8 +893,8 @@ static void draw(struct Rec *r, int active)
         WORD by0 = y0 - (cfg.jump ? cfg.height : 0), by1 = y1, h = rbWaitH(diwLeft(vp), w->LeftEdge + x0, hs, cfg.lead);
         WORD pad = 1 + ((((x1 - x0 + 1) >> hs) + 3) >> 3);   /* 1 spare move: see rbCopper */
         WORD off = cfg.bars == BARS_JUMP ? lift : rbOff;   /* BARS=JUMP: the bars ride up with the cursor */
-        if (by0 < w->BorderTop) by0 = w->BorderTop;
-        if (by1 > w->Height - w->BorderBottom - 1) by1 = w->Height - w->BorderBottom - 1;
+        if (by0 < ly0) by0 = ly0;
+        if (by1 > ly1) by1 = ly1;
         by0 += w->TopEdge; by1 += w->TopEdge;
         if (by0 < 0) by0 = 0;
         rb = 1;
@@ -872,10 +908,10 @@ static void draw(struct Rec *r, int active)
         x0--; x1++;
     }
     y0 -= lift; y1 -= lift;
-    if (x0 < w->BorderLeft) x0 = w->BorderLeft;
-    if (y0 < w->BorderTop) y0 = w->BorderTop;
-    if (x1 > w->Width - w->BorderRight - 1) x1 = w->Width - w->BorderRight - 1;
-    if (y1 > w->Height - w->BorderBottom - 1) y1 = w->Height - w->BorderBottom - 1;
+    if (x0 < lx0) x0 = lx0;
+    if (y0 < ly0) y0 = ly0;
+    if (x1 > lx1) x1 = lx1;
+    if (y1 > ly1) y1 = ly1;
     if (x0 > x1 || y0 > y1) { erase(r); return; }
     if (r->drawn && r->x0 == x0 && r->y0 == y0 && r->x1 == x1 && r->y1 == y1 && r->pen == pen && r->rb == rb) {
         /* a live cell is checked every frame: where the app drew in it (its own cursor, text, a scroll) the
@@ -898,6 +934,7 @@ static void draw(struct Rec *r, int active)
     erase(r);
     r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1; r->pen = pen; r->rb = rb; r->cy = y;
     r->winW = w->Width; r->winH = w->Height;
+    if (r->owner == &sgOwner) sgClean(r);
     r->drawn = (UBYTE)fill(r);
 }
 
@@ -1087,6 +1124,104 @@ static void apiMsg(struct Message *mn)
     if (mn->mn_ReplyPort) ReplyMsg(mn);
 }
 
+/* g is the active (GFLG_SELECTED) string gadget: 1 old style (StringInfo, GadTools STRING_KIND / INTEGER_KIND,
+   requesters), 2 BOOPSI strgclass or a subclass (ReAction string.gadget). UNVERIFIED that the ROM sets
+   GFLG_SELECTED on the active one: SW-8a probe */
+static int sgIs(struct Gadget *g)
+{
+    struct IClass *c;
+    const UBYTE *a, *b;
+    if (!(g->Flags & GFLG_SELECTED)) return 0;
+    if ((g->GadgetType & GTYP_GTYPEMASK) == GTYP_STRGADGET) return 1;
+    if ((g->GadgetType & GTYP_GTYPEMASK) != GTYP_CUSTOMGADGET) return 0;
+    for (c = OCLASS(g); c; c = c->cl_Super) {
+        for (a = c->cl_ID, b = (const UBYTE *)"strgclass"; a && *a && *a == *b; a++, b++) ;
+        if (a && !*a && !*b) return 2;
+    }
+    return 0;
+}
+
+/* once a frame: our cursor goes to the active window's active string gadget through the API path (apiDo, owner
+   sgOwner), as if the app had reported it; HC_GONE when there is none. A window an app reports for itself
+   (HC_SHOW, e.g. DOpus) wins: the gadget record yields.
+   shortcut: Intuition redraws its own cursor on every key and we cover it on the next frame (up to 20 ms of stock
+   cursor per key, worst on key repeat); if the SW-8a rig probe shows that flash, chain a global edit hook here
+   (SetEditHook, call the old hook, then only Signal us) and wait on a VERTB server's signal instead of WaitTOF */
+static void sgPoll(struct Window *act)
+{
+    struct HappyCursorMsg m;
+    struct Rec *r = apiFind(NULL, &sgOwner, 0);
+    struct Gadget *g = NULL, *x;
+    struct Requester *rq;
+    struct StringInfo *si = NULL;
+    struct TextFont *font = NULL;
+    struct RastPort trp;
+    UBYTE *buf = NULL;
+    WORD l = 0, t = 0, bw = 0, bh = 0, pw, ph, kind = 0, just = HCJ_LEFT, fg = -1, bg = -1, c[4];
+    LONG pos = 0, disp = 0, n = 0;
+    ULONG lk, v;
+    if (cfg.gadgets && act && !(act->Flags & WFLG_GIMMEZEROZERO) && !apiFind(act, NULL, 0)) {
+        /* shortcut: GIMMEZEROZERO windows (gadgets in the outer layer, RPort in the inner) are left out until tested */
+        lk = LockIBase(0);
+        pw = act->Width; ph = act->Height;
+        for (x = act->FirstGadget; x && !kind; x = x->NextGadget) { kind = (WORD)sgIs(x); if (kind) g = x; }
+        for (rq = act->FirstRequest; rq && !kind; rq = rq->OlderRequest)
+            for (x = rq->ReqGadget; x && !kind; x = x->NextGadget)
+                { kind = (WORD)sgIs(x); if (kind) { g = x; l = rq->LeftEdge; t = rq->TopEdge; pw = rq->Width; ph = rq->Height; } }
+        if (g) {   /* the box in window pixels; REL* as Intuition resolves them against the container */
+            l += g->LeftEdge + (g->Flags & GFLG_RELRIGHT ? pw - 1 : 0);
+            t += g->TopEdge + (g->Flags & GFLG_RELBOTTOM ? ph - 1 : 0);
+            bw = g->Width + (g->Flags & GFLG_RELWIDTH ? pw : 0);
+            bh = g->Height + (g->Flags & GFLG_RELHEIGHT ? ph : 0);
+            if (kind == 1 && (si = (struct StringInfo *)g->SpecialInfo)) {
+                buf = si->Buffer; pos = si->BufferPos; disp = si->DispPos; n = si->NumChars;
+                just = g->Activation & GACT_STRINGCENTER ? HCJ_CENTER : g->Activation & GACT_STRINGRIGHT ? HCJ_RIGHT : HCJ_LEFT;
+                if (((g->Flags & GFLG_STRINGEXTEND) || (g->Activation & GACT_STRINGEXTEND)) && si->Extension) {
+                    font = si->Extension->Font; fg = si->Extension->ActivePens[0]; bg = si->Extension->ActivePens[1];
+                }
+            }
+        }
+        UnlockIBase(lk);
+        /* the object's own answers, outside the lock: OM_GET runs the class dispatcher.
+           shortcut: the window may close between the unlock and here, as for every API record */
+        if (kind == 2 && GetAttr(STRINGA_TextVal, g, &v) && (buf = (UBYTE *)v)) {
+            GetAttr(STRINGA_BufferPos, g, &v); pos = (LONG)v;
+            GetAttr(STRINGA_DispPos, g, &v); disp = (LONG)v;
+            if (GetAttr(STRINGA_Justification, g, &v))
+                just = v & GACT_STRINGCENTER ? HCJ_CENTER : v & GACT_STRINGRIGHT ? HCJ_RIGHT : HCJ_LEFT;
+            for (n = 0; buf[n]; n++) ;
+        }
+    }
+    if (buf && pos >= 0 && disp >= 0 && disp <= pos && pos <= n) {
+        /* UNVERIFIED (SW-8a): without a StringExtend Intuition draws in the window RastPort's font and the screen's
+           text pens, text centred vertically in the box */
+        if (!font) font = act->RPort->Font;
+        if (fg < 0) {
+            struct DrawInfo *dri = GetScreenDrawInfo(act->WScreen);
+            if (dri) { fg = dri->dri_Pens[TEXTPEN]; bg = dri->dri_Pens[BACKGROUNDPEN]; FreeScreenDrawInfo(act->WScreen, dri); }
+        }
+        trp = *act->RPort;
+        SetFont(&trp, font);
+        SetSoftStyle(&trp, 0, 0xff);
+        sg.c = pos < n ? buf[pos] : ' ';
+        /* TextLength counts pixels of this font: proportional fonts and any pixel aspect come out right.
+           At most 255 characters: a box never shows more, and the WORD widths cannot overflow */
+        if (hcSgCell(l, t, bw, bh, just, (WORD)TextLength(&trp, buf + disp, n - disp > 255 ? 255 : n - disp),
+                     (WORD)TextLength(&trp, buf + disp, pos - disp > 255 ? 255 : pos - disp),
+                     (WORD)TextLength(&trp, &sg.c, 1), (WORD)font->tf_YSize, c)) {
+            if (r && r->win != act) { m.hm_Type = HC_GONE; apiDo(&m, r->win, &sgOwner); r = NULL; }
+            if (r && r->drawn && (sg.font != font || sg.x0 != l || sg.y0 != t) && r->owner) erase(r);   /* another gadget, same window */
+            if (r && r->drawn && !intact(r)) r->drawn = 0;   /* Intuition redrew the text (and its cursor): clean and draw again */
+            sg.font = font; sg.x0 = l; sg.y0 = t; sg.x1 = l + bw - 1; sg.y1 = t + bh - 1;
+            m.hm_Type = HC_SHOW; m.hm_X = c[0]; m.hm_Y = c[1]; m.hm_Width = c[2]; m.hm_Height = c[3];
+            m.hm_BgPen = bg; m.hm_FgPen = fg;
+            apiDo(&m, act, &sgOwner);
+            return;
+        }
+    }
+    if (r) { m.hm_Type = HC_GONE; apiDo(&m, r->win, &sgOwner); }
+}
+
 static void run(void)
 {
     struct MsgPort *rp;
@@ -1155,6 +1290,7 @@ static void run(void)
             Disable(); l = pendL; px = pendX; py = pendY; pw = pendW; ph = pendH; pendL = NULL; Enable();
             follow(l, px, py, pw, ph);
         }
+        sgPoll(act);
         if (!cfg.rainbow) rbRemove();
         else if (rbList && (n = rbSteps(&rbAcc, &rbCount, d, cfg.hop, cfg.speed))) {   /* scroll the rainbow, at HOP's pace */
             if (cfg.bars == BARS_JUMP) { for (rbShift += n << 2; rbShift >= WHEEL; rbShift -= WHEEL) ; }   /* a full turn in 48 steps */

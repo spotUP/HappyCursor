@@ -3,7 +3,7 @@
     HappyCursor [RATE=<ms>] [ON=<ms>] [OFF=<ms>] [PEN=<n>] [COLOR=#RRGGBB|<n>|NONE]
                 [STYLE=BLOCK|LINE|UNDERLINE] [WIDTH=<px>] [RAINBOW] [NORAINBOW]
                 [SPEED=<ticks>] [BARS=SCROLL|JUMP] [LEAD=<px>] [JUMP] [NOJUMP]
-                [HEIGHT=<px>] [HOP=<ms>] [TYPING=JUMP|STILL] [QUIT]
+                [HEIGHT=<px>] [HOP=<ms>] [TYPING=JUMP|STILL] [GADGETS=ON|OFF] [QUIT]
 
 The first run starts a background process named `HappyCursor` and returns at once. A later run does not start a second copy: it sends its options to the running copy (it prints `HappyCursor: running copy updated`). Only the options you give change; everything else keeps its value. Starting from Workbench takes no options and uses the defaults.
 
@@ -32,6 +32,7 @@ Types: `/K/N` is a keyword with a number, `/K` a keyword with text, `/S` a switc
 | `HEIGHT` | number, px | 16 | 0 or more; hop height | `HappyCursor JUMP HEIGHT=4` |
 | `HOP` | number, ms | 400 | at least 80 (smaller values are raised to 80); time of one hop | `HappyCursor JUMP HOP=600` |
 | `TYPING` | text | JUMP | `JUMP` or `STILL` (first letter, any case) | `HappyCursor TYPING=STILL` |
+| `GADGETS` | text | ON | `ON` or `OFF` (any case) | `HappyCursor GADGETS=OFF` |
 | `QUIT` | switch | | present or absent; stops the running copy | `HappyCursor QUIT` |
 
 If both a switch and its opposite are given, the opposite (`NORAINBOW`, `NOJUMP`) wins.
@@ -42,6 +43,7 @@ If both a switch and its opposite are given, the opposite (`NORAINBOW`, `NOJUMP`
 - `PEN` and `COLOR`: see "Colour and rainbow" below. `COLOR=NONE` clears both PEN and COLOR. Giving any colour option replaces the whole stored colour setting: `COLOR=#FF0000` after `PEN=3` forgets the pen.
 - `STYLE=BLOCK` fills the character cell, `LINE` is a vertical bar at the left of the cell, `UNDERLINE` a bar at the bottom.
 - `JUMP`: the cursor hops up on an arc with a small squash on landing.
+- `GADGETS=ON`: the cursor in the active window's active string gadget (also in requesters, GadTools and BOOPSI strgclass gadgets) gets the same style and effect. A hop stays inside the gadget box. A window whose program reports its own cursor through the API keeps that cursor. `GADGETS=OFF` leaves string gadgets to Intuition.
 - `TYPING=STILL`: the cursor rests while you type or output arrives and hops again on the frame after the last key. `TYPING=JUMP` keeps hopping.
 - `BARS=SCROLL`: the rainbow bars glide up and down through the cursor. `BARS=JUMP`: they ride up and down with the hopping cursor (use with `JUMP`).
 - `SPEED`, `BARS`, `LEAD` only matter with RAINBOW.
@@ -66,7 +68,7 @@ Which colour is used depends on the screen:
 
 - 0 (OK): started, or running copy updated.
 - 5 (WARN): `QUIT` found no running copy (`HappyCursor: not running`), or UP-Term's console is active (`needs the stock ROM console.device`).
-- 10 (ERROR): bad PEN, COLOR, STYLE, BARS or TYPING; the usage text is printed and nothing is changed.
+- 10 (ERROR): bad PEN, COLOR, STYLE, BARS, TYPING or GADGETS; the usage text is printed and nothing is changed.
 - 20 (FAIL): the arguments cannot be read (usage text printed), or the background process cannot start.
 
 ## Examples

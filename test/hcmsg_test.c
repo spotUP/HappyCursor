@@ -115,6 +115,16 @@ int main(void)
         }
         CHECK(!hcCodes(0x7aa2f7 ^ 0x08, 0xa9b1d6, 0x7aa2f7, code, from)); /* cursor too near the background: saved pixels */
     }
+    {   /* string gadget cells: box 10,20 100x12, font 8 high */
+        WORD c[4];
+        CHECK(hcSgCell(10, 20, 100, 12, HCJ_LEFT, 40, 16, 8, 8, c) && c[0] == 26 && c[1] == 22 && c[2] == 8 && c[3] == 8);
+        CHECK(hcSgCell(10, 20, 100, 12, HCJ_RIGHT, 40, 16, 8, 8, c) && c[0] == 86);        /* 10 + 60 + 16 */
+        CHECK(hcSgCell(10, 20, 100, 12, HCJ_CENTER, 40, 16, 8, 8, c) && c[0] == 56);       /* 10 + 30 + 16 */
+        CHECK(hcSgCell(10, 20, 100, 12, HCJ_LEFT, 200, 100, 8, 8, c) && c[0] == 102);      /* clamped to the last column */
+        CHECK(hcSgCell(10, 20, 100, 6, HCJ_LEFT, 0, 0, 0, 8, c) && c[1] == 20 && c[2] == 1 && c[3] == 6);   /* font taller than box */
+        CHECK(hcSgCell(10, 20, 4, 12, HCJ_LEFT, 0, 0, 8, 8, c) && c[0] == 10 && c[2] == 4); /* char wider than box */
+        CHECK(!hcSgCell(10, 20, 0, 12, HCJ_LEFT, 0, 0, 8, 8, c));
+    }
 
     printf(bad ? "[ERROR] %d API checks failed\n" : "[OK] API message checks\n", bad);
     return bad != 0;
