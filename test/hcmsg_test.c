@@ -118,6 +118,16 @@ int main(void)
     /* SW-8d: a running copy's Cfg size from its port's ln_Pri; 0 = older copy with v1.0's 30 bytes */
     CHECK(hcCfgFits(0, 30, 30) && !hcCfgFits(0, 30, 32) && !hcCfgFits(0, 30, 34));
     CHECK(hcCfgFits(34, 30, 34) && hcCfgFits(34, 30, 32) && !hcCfgFits(32, 30, 34));
+    {   /* console handler processes learn() may ask (SW-4b) */
+        char kc[2][32] = { "KCON", "KRAW" };
+        CHECK(hcKingCon((const UBYTE *)"L:KingCON-handler", 17) && hcKingCon((const UBYTE *)"kingcon-handler", 15));
+        CHECK(hcKingCon((const UBYTE *)"Work:C/KINGCON-HANDLER", 22));
+        CHECK(!hcKingCon((const UBYTE *)"L:KingCON-handlerX", 18) && !hcKingCon((const UBYTE *)"L:Queue-Handler", 15));
+        CHECK(!hcKingCon((const UBYTE *)"L:KingCON-handler", 16) && !hcKingCon((const UBYTE *)"", 0));
+        CHECK(hcConName("CON", kc, 0) && hcConName("RAW", kc, 0) && hcConName("KCON", kc, 2) && hcConName("KRAW", kc, 2));
+        CHECK(!hcConName("KCON", kc, 0) && !hcConName("CONX", kc, 2) && !hcConName("CO", kc, 2) && !hcConName("", kc, 2));
+    }
+
     {   /* string gadget cells: box 10,20 100x12, font 8 high */
         WORD c[4];
         CHECK(hcSgCell(10, 20, 100, 12, HCJ_LEFT, 40, 16, 8, 8, c) && c[0] == 26 && c[1] == 22 && c[2] == 8 && c[3] == 8);
@@ -127,6 +137,48 @@ int main(void)
         CHECK(hcSgCell(10, 20, 100, 6, HCJ_LEFT, 0, 0, 0, 8, c) && c[1] == 20 && c[2] == 1 && c[3] == 6);   /* font taller than box */
         CHECK(hcSgCell(10, 20, 4, 12, HCJ_LEFT, 0, 0, 8, 8, c) && c[0] == 10 && c[2] == 4); /* char wider than box */
         CHECK(!hcSgCell(10, 20, 0, 12, HCJ_LEFT, 0, 0, 8, 8, c));
+    }
+
+    {   /* live cell frame: cell 10,20 8x8; a hop lifted ours 5 rows to 10,15 - 17,22 */
+        CHECK(hcLiveMode(12, 16, 10, 15, 17, 22, 10, 20, 8, 8, 0, 1) == 1);                  /* ours, above the cell */
+        CHECK(hcLiveMode(12, 21, 10, 15, 17, 22, 10, 20, 8, 8, 0, 1) == (1 | HC_INCELL));     /* ours, in the cell */
+        CHECK(hcLiveMode(12, 25, 10, 15, 17, 22, 10, 20, 8, 8, 0, 1) == (3 | HC_INCELL));     /* the cell ours left: mask */
+        CHECK(hcLiveMode(12, 25, 10, 15, 17, 22, 10, 20, 8, 8, 0, 0) == HC_INCELL);           /* no app cursor: its pixel */
+        CHECK(hcLiveMode(12, 21, 10, 15, 17, 22, 10, 20, 8, 8, 1, 1) == (3 | HC_INCELL));     /* blink off: all mask */
+        CHECK(hcLiveMode(12, 14, 10, 15, 17, 22, 10, 20, 8, 8, 0, 1) == 0);                  /* old rect only: back */
+        CHECK(hcLiveMode(15, 22, 10, 20, 11, 27, 10, 20, 8, 8, 0, 1) == (3 | HC_INCELL));     /* LINE: rest of the cell */
+        CHECK(hcLiveMode(12, 22, 1, 0, 0, 0, 10, 20, 8, 8, 0, 1) == (3 | HC_INCELL));         /* empty rect: mask only */
+        CHECK(hcLiveMode(9, 22, 9, 15, 18, 22, 10, 20, 8, 8, 0, 1) == 1);                    /* squash: wider than the cell */
+    }
+    {   /* hcClip: CygnusEd's cursor fill in the cell a hop reaches is mirrored into the saved box only where they meet */
+        WORD c[4];
+        CHECK(hcClip(36, 46, 43, 53, 36, 51, 43, 61, c) && c[0] == 36 && c[1] == 51 && c[2] == 43 && c[3] == 53);   /* cell above, hop part */
+        CHECK(hcClip(36, 54, 43, 61, 36, 51, 43, 61, c) && c[1] == 54 && c[3] == 61);                               /* the cell itself */
+        CHECK(!hcClip(44, 54, 51, 61, 36, 51, 43, 61, c));                                                          /* the next cell: untouched */
+        CHECK(!hcClip(36, 38, 43, 45, 36, 46, 43, 53, c));                                                          /* above a grounded box */
+    }
+    {   /* hcAppMask: CygnusEd's white block on a planar cell is found, so the hop and blink-off mask it */
+        static const UBYTE plain[2 * 16] = { 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  0, 1, 0, 0 };
+        static const UBYTE ced[2 * 16] = { 2, 3, 3, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0,  2, 3, 2, 2 };   /* bg 0 ^ 2, text 1 ^ 2 */
+        static const UBYTE inv[2 * 16] = { 255, 254, 254, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0,  255, 254, 255, 255 };
+        static const UBYTE three[2 * 16] = { 2, 3, 5, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0,  2, 3, 2, 2 };
+        static const UBYTE blank[2 * 16] = { 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0,  2, 2, 2, 2 };
+        CHECK(hcAppMask(plain, 4, 2, 16, 0, 1) == 0);    /* text on background: no app cursor */
+        CHECK(hcAppMask(ced, 8, 1, 16, 0, 1) == 2);      /* the white block over text: mask 2 */
+        CHECK(hcAppMask(ced, 4, 2, 16, 0, 1) == 2);      /* two rows, padded stride */
+        CHECK(hcAppMask(inv, 4, 2, 16, 0, 1) == 255);    /* 8 planes, Mask 0xff */
+        CHECK(hcAppMask(three, 4, 2, 16, 0, 1) == 0);    /* a third pen: not a flip */
+        CHECK(hcAppMask(blank, 4, 2, 16, 0, 1) == 2);    /* the block over a space */
+        CHECK(hcAppMask(ced, 4, 2, 16, 0, 2) == 0);      /* flipped text pen is not the text pen: no */
+    }
+
+    {   /* hcSwallow: CygnusEd's cursor fills never reach the screen; the white block showed on every move and typed text left ghosts */
+        CHECK(hcSwallow(1, 44, 62, 8, 8, 44, 62, 51, 69) == 1);    /* on, same cell: off */
+        CHECK(hcSwallow(0, 44, 62, 8, 8, 52, 62, 59, 69) == 2);    /* off, next cell: on there */
+        CHECK(hcSwallow(0, 44, 62, 8, 8, 44, 62, 51, 69) == 2);    /* typing: on again at the same cell */
+        CHECK(hcSwallow(1, 44, 62, 8, 8, 52, 62, 59, 69) == 2);    /* on elsewhere, off never seen: a move */
+        CHECK(hcSwallow(1, 44, 62, 8, 8, 44, 62, 107, 69) == 0);   /* a marked block, not the cursor: drawn */
+        CHECK(hcSwallow(1, 44, 62, 8, 8, 44, 62, 51, 62) == 0);    /* another height */
     }
 
     printf(bad ? "[ERROR] %d API checks failed\n" : "[OK] API message checks\n", bad);

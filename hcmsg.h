@@ -144,6 +144,62 @@ static ULONG hcEncode(ULONG v, int solid, const ULONG *code, const ULONG *from)
     return v;
 }
 
+/* One frame of a live cell, for every cursor mode: a hop, a squash, LINE or UNDERLINE draw a rect x0,y0 - x1,y1
+   (empty when x0 > x1 or y0 > y1) that need not cover the reported cell gx,gy gw x gh. What the pixel px,py gets:
+   1 our cursor, 3 the mask (an app with its own complement cursor, own: the part of the cell ours leaves open; else
+   CygnusEd's white block showed there while ours hopped, owner 2026-12-02), 0 the app's own pixel back. HC_INCELL
+   is added inside the cell: only there the app's own cursor is looked for */
+#define HC_INCELL 8
+static int hcLiveMode(WORD px, WORD py, WORD x0, WORD y0, WORD x1, WORD y1, WORD gx, WORD gy, WORD gw, WORD gh,
+                      int off, int own)
+{
+    int in = px >= gx && px < gx + gw && py >= gy && py < gy + gh ? HC_INCELL : 0;
+    if (px >= x0 && px <= x1 && py >= y0 && py <= y1) return (off ? 3 : 1) | in;
+    return (in && own ? 3 : 0) | in;
+}
+
+/* The part of rect (x0,y0)-(x1,y1) inside box (bx0,by0)-(bx1,by1), into c[4] as x0, y0, x1, y1; 0: they do not meet.
+   An app's complement fill is mirrored into a pen cell's saved pixels only there (compMirror) */
+static int hcClip(LONG x0, LONG y0, LONG x1, LONG y1, WORD bx0, WORD by0, WORD bx1, WORD by1, WORD *c)
+{
+    c[0] = (WORD)(x0 > bx0 ? x0 : bx0); c[1] = (WORD)(y0 > by0 ? y0 : by0);
+    c[2] = (WORD)(x1 < bx1 ? x1 : bx1); c[3] = (WORD)(y1 < by1 ? y1 : by1);
+    return c[0] <= c[2] && c[1] <= c[3];
+}
+
+/* A pen cell (planar or 8-bit screen) under an app's own COMPLEMENT cursor: every pen flipped by one mask, so no pixel
+   in the background pen and each one flipped back is background or text. Returns that mask, 0 when the cell shows no
+   such cursor. The commonest pen is the flipped background: a flipped text pen fits as well, swapping the two.
+   Without it the planar path saved and put back CygnusEd's white block, which showed in the cell while ours hopped
+   or blinked off (owner, AGA rig 32, 2026-12-02). shortcut: a cell all in one other pen (a block glyph) reads as a
+   cursor too; upgrade: take the mask from the app's RectFill call */
+static UBYTE hcAppMask(const UBYTE *p, WORD w, WORD h, WORD stride, UBYTE bg, UBYTE fg)
+{
+    UBYTE a = p[0], b = p[0], m;
+    LONG na = 0, nb = 0;
+    WORD x, y;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            UBYTE v = p[(LONG)y * stride + x];
+            if (v == bg) return 0;
+            if (v == a) na++;
+            else if (!nb || v == b) { b = v; nb++; }
+            else return 0;   /* a third pen: not one flip of background and text */
+        }
+    m = (UBYTE)((nb > na ? b : a) ^ bg);
+    if (nb && (UBYTE)((nb > na ? a : b) ^ m) != fg) return 0;
+    return m;
+}
+
+/* An app's COMPLEMENT RectFill x0,y0..x1,y1 while its cursor fills are swallowed for the cell gx,gy,gw x gh; on: the
+   app's cursor is on there as far as the app knows. 0: not a cursor fill (another size), it is drawn as it is.
+   1: the cursor goes off (the app is about to draw). 2: it comes on at x0,y0, also when the "off" was never seen */
+static int hcSwallow(int on, WORD gx, WORD gy, WORD gw, WORD gh, LONG x0, LONG y0, LONG x1, LONG y1)
+{
+    if (x1 - x0 + 1 != gw || y1 - y0 + 1 != gh) return 0;
+    return on && x0 == gx && y0 == gy ? 1 : 2;
+}
+
 /* A rerun writes its settings into the running copy's port. A copy older than GADGETS has a smaller struct Cfg there,
    and writing a newer field went past its port (SW-8d). Since GADGETS the port's ln_Pri holds sizeof(struct Cfg);
    older copies leave it 0 (MEMF_CLEAR), and then only v1.0's fields (up to still, size old) may be written.
@@ -166,4 +222,26 @@ static int hcSgCell(WORD l, WORD t, WORD bw, WORD bh, WORD just, WORD vis, WORD 
     if (x > l + bw - cw) x = l + bw - cw;   /* end of a full box: the cell sits on the last column */
     c[0] = x; c[1] = t + ((bh - fh) >> 1); c[2] = cw; c[3] = fh;
     return 1;
+}
+
+/* learn() asks only console handler processes for their window (another handler type may never answer the packet).
+   DOS names a handler's process after its device: "CON" and "RAW" for the ROM's, and for KingCON whatever its
+   mount names (KCON, KRAW, or CON itself). hcKingCon: 1 when the mount's handler path (n bytes, not terminated)
+   has the file name KingCON-handler, any case. hcConName: 1 when task name nm is CON, RAW or one of the nk names
+   in kc (KingCON devices found in the DOS list) */
+static int hcKingCon(const UBYTE *p, LONG n)
+{
+    static const char k[] = "kingcon-handler";
+    LONG i, f = 0;
+    for (i = 0; i < n; i++) if (p[i] == ':' || p[i] == '/') f = i + 1;
+    if (n - f != (LONG)sizeof(k) - 1) return 0;
+    for (i = 0; f < n; i++, f++) if ((p[f] | 0x20) != k[i]) return 0;   /* | 0x20: lower case; '-' already is */
+    return 1;
+}
+static int hcEq(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
+static int hcConName(const char *nm, char (*kc)[32], WORD nk)
+{
+    if (hcEq(nm, "CON") || hcEq(nm, "RAW")) return 1;
+    while (nk-- > 0) if (hcEq(nm, kc[nk])) return 1;
+    return 0;
 }

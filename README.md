@@ -1,7 +1,7 @@
 # Happy Cursor
 
 Happy Cursor gives the stock AmigaShell a better cursor: it blinks, hops, can carry a scrolling copper rainbow, and you choose its shape and colour.
-It works in every console.device window (AmigaShell, CON: and RAW:) and keeps the text under the cursor readable.
+It works in every console.device window (AmigaShell, CON: and RAW:) and keeps the text under the cursor readable. Other programs that draw their own cursor get it too; see "Which programs get the cursor".
 
 ## Features
 
@@ -61,8 +61,28 @@ All times are in milliseconds, rounded down to 20 ms steps (minimum 20). Full de
 | `HEIGHT=<px>` | Hop height | 16 |
 | `HOP=<ms>` | Hop pace: one hop takes twice this time (minimum 80); also paces the rainbow, with or without JUMP | 400 |
 | `TYPING=JUMP/STILL` | Keep hopping or rest while typing (STILL stays down until 600 ms after the last key) | JUMP |
+| `GADGETS=ON/OFF` | Cursor effect in Intuition string gadgets | ON |
 | `QUIET` | Print nothing, not even errors or warnings; return codes stay | |
 | `QUIT` | Stop the running copy | |
+
+## Which programs get the cursor
+
+| Program | How | Status |
+|---|---|---|
+| console.device programs (AmigaShell, CON:, RAW:, anything that writes to a console) | console.device patch | automatic |
+| KingCON windows (`KCON:`), also windows already open when HappyCursor starts | the same patch; open KingCON consoles are found at start | checked on a rig |
+| CygnusEd | `rexx/HappyCED.rexx` through the ARexx port | checked on CygnusEd 4.20 on a rig |
+| GoldED | `rexx/HappyGoldED.rexx` through the ARexx port | NOT checked on a rig or a real GoldED; the script's editor commands are unverified |
+| DOpus 5 lister edit field | the binary cursor-report API (below), from a DOpus build with a HappyCursor client | link not yet checked on a rig |
+| Intuition string gadgets (requesters, GadTools, BOOPSI strgclass, prefs windows) | polled in the active window; `GADGETS` switch, on by default | checked on a rig |
+
+Every cursor mode (blink, `JUMP`, `STYLE=LINE` and `UNDERLINE`, `RAINBOW`) works in all of these. Limits:
+
+- `RAINBOW` only on chipset screens (OCS, ECS, AGA); on RTG the cursor stays plain.
+- A hop in a short string gadget box disappears at the top of the hop: the hop stays inside the box, so the part above it is clipped.
+- CygnusEd on chipset (planar) screens can leave a ghost: CygnusEd draws its own cursor under ours and on planar screens it is not kept covered.
+
+`GADGETS=OFF` leaves string gadgets to Intuition. `QUIET` stops all messages (errors, warnings) from this run and from the running copy.
 
 ## Planar and RTG screens
 
@@ -88,8 +108,9 @@ The same port takes ARexx commands (`ADDRESS HappyCursor`): `SHOW <win> x y w h`
 
 ## Known limits
 
-- Console.device windows, plus programs that report their cursor through the API (below). Other programs that draw their own cursor are not changed.
-- The CygnusEd and GoldED scripts use editor ARexx commands not yet checked on a real editor (marked in each script).
+- Console.device windows, KingCON, string gadgets and programs that report their cursor through the API (below). Other programs that draw their own cursor are not changed. Not covered: other console handlers such as ViNCEd (untested), MUI string gadgets.
+- `rexx/HappyCED.rexx` is checked on CygnusEd 4.20; `rexx/HappyGoldED.rexx` is not checked on a rig (its editor commands are marked unverified in the script).
+- Limits of the extra programs: see "Which programs get the cursor".
 - At most 32 console windows are tracked at a time.
 - RAINBOW: native chipset screens only; colours are 12-bit on OCS/ECS and with a shared pen, 24-bit on AGA with an exclusive pen; one rainbow cursor at a time (the active window's); `LEAD` was measured on FS-UAE and may need adjusting on real hardware.
 
