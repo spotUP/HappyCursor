@@ -207,7 +207,8 @@ LONG entry(void)
         struct HappyPort *bp;
         UBYTE old = 0;   /* a word given to a running copy that predates it */
         quiet = rd ? a[18] != 0 : hasQuiet((UBYTE *)GetArgStr());   /* a bad line still honours QUIET */
-        if (readPrefs(&pc)) quiet = 1;   /* the prefs line first; the CLI words go on top of it */
+        /* the prefs line only when this run starts the tool (owner 2026-12-02): a rerun changes the words typed, no more */
+        if (!FindPort(PORTNAME) && readPrefs(&pc)) quiet = 1;
         if (!rd) { if (!quiet) { PrintFault(IoErr(), "HappyCursor"); PutStr(usage); } freeCli(NULL); CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
         rc = toCfg(a, &c);
         if (rc) { say("HappyCursor: bad PEN, COLOR, STYLE, BARS, TYPING, GADGETS, GRADIENT, API or EXCLUDE\n"); say(usage); freeCli(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
@@ -217,7 +218,7 @@ LONG entry(void)
         else {
             struct Cfg *t = bp ? &bp->cfg : &cfg;   /* update the running one, or the one we start */
             LONG pri = bp ? bp->mp.mp_Node.ln_Pri : (LONG)sizeof(*t);
-            merge(t, &pc, pri);   /* prefs words an older running copy lacks are dropped without a word */
+            if (!bp) merge(t, &pc, pri);   /* the prefs line first; the CLI words go on top of it */
             old = (UBYTE)merge(t, &c, pri);
             if (FITS(pri, quiet)) t->quiet = (WORD)quiet;   /* each run says whether the running copy may warn */
         }
@@ -855,6 +856,7 @@ static void newRectFill(__reg("a1") struct RastPort *rp, __reg("d0") LONG x0, __
     inPatch--;
 }
 
+static int conEx(struct Rec *r);
 static void newBeginIO(__reg("a1") struct IORequest *io, __reg("a6") struct Device *dev)
 {
     struct IOStdReq *s = (struct IOStdReq *)io;
@@ -864,7 +866,12 @@ static void newBeginIO(__reg("a1") struct IORequest *io, __reg("a6") struct Devi
         && ((struct ConUnit *)io->io_Unit)->cu_Window) {
         ObtainSemaphore(&sem);
         if (s != bgreq) {
-            if ((r = find(io->io_Unit, 1))) { r->wt = FindTask(NULL); erase(r); scan(r, (UBYTE *)s->io_Data, (LONG)s->io_Length); r->hold = cfg.on; r->typed = STILLHOLD; if (cfg.still) jt = 0; }   /* STILL: next hop starts from the ground */
+            if ((r = find(io->io_Unit, 1))) {
+                struct Task *me = FindTask(NULL);
+                /* a console's first write: EXCLUDE is asked now, or ours showed until the next sweep (8 frames) */
+                if (!r->wt) { r->wt = me; r->ex = (UBYTE)conEx(r); }
+                r->wt = me; erase(r); scan(r, (UBYTE *)s->io_Data, (LONG)s->io_Length); r->hold = cfg.on; r->typed = STILLHOLD; if (cfg.still) jt = 0;   /* STILL: next hop starts from the ground */
+            }
         }
         oldBeginIO(io, dev);
         if (s != bgreq && (r = find(io->io_Unit, 0)) && r->appOn && !r->ex) {
@@ -1415,7 +1422,8 @@ static int taskEx(struct Task *t)
     UBYTE *s;
     if (!t) return 0;
     if (hcExcluded(cfg.excl, (const char *)t->tc_Node.ln_Name, -1)) return 1;
-    if (t->tc_Node.ln_Type != NT_PROCESS || !(cli = BADDR(((struct Process *)t)->pr_CLI)) || !(s = BADDR(cli->cli_CommandName))) return 0;
+    if (t->tc_Node.ln_Type != NT_PROCESS || !(cli = BADDR(((struct Process *)t)->pr_CLI)) || !cli->cli_Module
+        || !(s = BADDR(cli->cli_CommandName))) return 0;   /* no module: back at the prompt, the name is the last command's */
     return hcExcluded(cfg.excl, (const char *)s + 1, s[0]);
 }
 

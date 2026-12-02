@@ -198,6 +198,9 @@ int main(void)
     }
     CHECK(!hcExcluded("CED", "CED/", -1) && !hcExcluded(",,", "a", -1) && !hcExcluded("Shell", "Shell Process", -1));
 
+    /* a list entry with a path counts by its file part */
+    CHECK(hcExcluded("C:More, Work:Tools/CED", "more", -1) && hcExcluded("C:More,Work:Tools/CED", "SYS:Utilities/ced", -1));
+    CHECK(!hcExcluded("C:More", "C", -1) && !hcExcluded("C:", "C", -1) && !hcExcluded("More/x", "More", -1));
     printf(bad ? "[ERROR] %d API checks failed\n" : "[OK] API message checks\n", bad);
     return bad != 0;
 }

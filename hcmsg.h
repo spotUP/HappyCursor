@@ -210,7 +210,8 @@ static int hcSwallow(int on, WORD gx, WORD gy, WORD gw, WORD gh, LONG x0, LONG y
 static int hcCfgFits(LONG pri, LONG old, LONG end) { return end <= (pri > 0 ? pri : old); }
 
 /* EXCLUDE: is name (a task or command name of n characters, n < 0: up to its 0; a path counts by its file part)
-   in the comma-separated list? Letter case and blanks around a list entry do not count */
+   in the comma-separated list? Letter case and blanks around a list entry do not count; an entry with a path
+   counts by its file part too */
 #define HCLOW(c) ((c) >= 'A' && (c) <= 'Z' ? (c) + 32 : (c))
 static int hcExcluded(const char *list, const char *name, int n)
 {
@@ -223,6 +224,7 @@ static int hcExcluded(const char *list, const char *name, int n)
     for (p = list; *p; p = *e ? e + 1 : e) {
         for (e = p; *e && *e != ','; e++) ;
         while (*p == ' ') p++;
+        for (q = p; q < e; q++) if (*q == '/' || *q == ':') p = q + 1;   /* C:More names More */
         for (q = name; p < e && q < ne && HCLOW(*p) == HCLOW(*q); p++, q++) ;
         while (p < e && *p == ' ') p++;
         if (p == e && q == ne) return 1;

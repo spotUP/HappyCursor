@@ -38,7 +38,7 @@ static WORD gradParse(const UBYTE *s, ULONG *st)
     return n;
 }
 
-/* text from stops: "NONE" for 0; out holds GRADMAX * 10 bytes; returns the length */
+/* text from stops: "NONE" for 0; out holds GRADMAX * 11 bytes (16 stops: 161); returns the length */
 static WORD gradFormat(const ULONG *st, WORD n, char *out)
 {
     static const char hx[] = "0123456789ABCDEF";
