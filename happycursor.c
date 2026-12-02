@@ -483,13 +483,16 @@ static int intact(struct Rec *r)
 {
     struct RastPort rp = *r->win->RPort, trp;
     WORD wd = r->x1 - r->x0 + 1, ht = r->y1 - r->y0 + 1;
-    LONG i, n = (LONG)((wd + 15) & ~15) * ht;
-    UBYTE *now = r->pix + (LONG)r->sw * r->sh;
+    WORD x, y, st = (wd + 15) & ~15;
+    UBYTE *now = r->pix + (LONG)r->sw * r->sh, *a = r->pix;
     if (r->live || r->sd > 8) return 1;   /* a live cell has no saved pixels (pix may be NULL): liveRect checks it */
     rp.Mask = 0xff;
     InitRastPort(&trp); trp.BitMap = r->tmp;
     ReadPixelArray8(&rp, r->x0, r->y0, r->x1, r->y1, now, &trp);
-    for (i = 0; i < n; i++) if (now[i] != r->pix[i]) return 0;
+    /* only the cell's own columns: the padding of each 16-pixel row holds what lies right of the cell on screen
+       here but the transformed save bitmap in pix, so comparing it failed every frame and the string gadget
+       cursor was redrawn solid each frame, never blinking (AGA, rig 32, 2026-12-02) */
+    for (y = 0; y < ht; y++, a += st, now += st) for (x = 0; x < wd; x++) if (now[x] != a[x]) return 0;
     return 1;
 }
 
@@ -1092,7 +1095,9 @@ static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPo
             && !liveRect(r, x->hm_X, x->hm_Y, x->hm_X + x->hm_Width - 1, x->hm_Y + x->hm_Height - 1, 2, 0)) return HCERR_OK;
         if (r->drawn && (r->gx != x->hm_X || r->gy != x->hm_Y || r->gw != x->hm_Width || r->gh != x->hm_Height
                          || r->bg != bg || r->fg != fg)) erase(r);
-        if (!r->drawn) { r->hold = cfg.on; r->typed = STILLHOLD; }   /* moved: shown solid, as after a keypress */
+        /* moved: shown solid, as after a keypress. sgPoll reports every frame: for it only a new cell counts, or its
+           blink-off phase lasted one frame (the gadget cursor never blinked, rig 32, 2026-12-02) */
+        if (!r->drawn && (o != &sgOwner || r->gx != x->hm_X || r->gy != x->hm_Y)) { r->hold = cfg.on; r->typed = STILLHOLD; }
         r->gx = x->hm_X; r->gy = x->hm_Y; r->gw = x->hm_Width; r->gh = x->hm_Height; r->bg = bg; r->fg = fg;
         r->appOn = 1;
     } else if (r) {
