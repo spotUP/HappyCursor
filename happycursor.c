@@ -534,12 +534,26 @@ static void rbRemove(void)
    ours followed HappyCED.rexx's polled report 0 to 7 frames (1.7 on average) after the app's cursor had left the
    cell, and all that time the app's white cursor showed ("i see the white cursor leaking through when i move the
    cursor"). Under sem; the caller has just drawn */
+static void sgPoll(struct Window *act);
 static void follow(struct Layer *l, WORD x, WORD y, WORD w, WORD h)
 {
-    struct Rec *r;
+    struct Rec *r = apiFind(NULL, &sgOwner, 0);
+    struct Window *act = IntuitionBase->ActiveWindow;
     WORD active;
+    /* The active string gadget. On every key Intuition redraws the gadget's text into the window and then its
+       cursor, a one-cell COMPLEMENT RectFill, last (graphics probe, RequestFile, rig 32 RTG, 2026-12-02); our cell
+       is gone and its white block shows until our next frame ("white when i press an arrow"). Ours goes back
+       here, in that same call, solid as after a key */
+    if (r && act && r->win == act && act->WLayer == l && x >= sg.x0 && y >= sg.y0 && x + w - 1 <= sg.x1 && y + h - 1 <= sg.y1) {
+        r->drawn = 0;   /* Intuition drew over the whole text: nothing of ours is left to put back */
+        sgPoll(act);
+        if ((r = apiFind(NULL, &sgOwner, 0)) && r->appOn) {
+            r->hold = cfg.on; r->typed = STILLHOLD;
+            if (!cfg.rainbow || rbScr == act->WScreen) { noCop = 1; draw(r, 1); noCop = 0; }
+        }
+        return;
+    }
     for (r = recs; r < recs + MAXUNITS; r++)
-        /* not the string gadget record: Intuition's complement cursor there is covered by sgClean, sgPoll moves ours */
         if (r->unit && r->api && r->live && r->own && r->appOn && r->owner != &sgOwner && r->win->WLayer == l) break;
     if (r == recs + MAXUNITS || w != r->gw || h != r->gh) return;
     active = r->win == IntuitionBase->ActiveWindow;
@@ -1158,10 +1172,8 @@ static int sgIs(struct Gadget *g)
 
 /* once a frame: our cursor goes to the active window's active string gadget through the API path (apiDo, owner
    sgOwner), as if the app had reported it; HC_GONE when there is none. A window an app reports for itself
-   (HC_SHOW, e.g. DOpus) wins: the gadget record yields.
-   shortcut: Intuition redraws its own cursor on every key and we cover it on the next frame (up to 20 ms of stock
-   cursor per key, worst on key repeat); if the SW-8a rig probe shows that flash, chain a global edit hook here
-   (SetEditHook, call the old hook, then only Signal us) and wait on a VERTB server's signal instead of WaitTOF */
+   (HC_SHOW, e.g. DOpus) wins: the gadget record yields. Intuition's redraw on a key is followed at once from the
+   RectFill patch (follow()); this poll finds the gadget, and covers when that call could not take the semaphore */
 static void sgPoll(struct Window *act)
 {
     struct HappyCursorMsg m;
