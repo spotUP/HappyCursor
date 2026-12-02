@@ -84,7 +84,7 @@ Every cursor mode (blink, `JUMP`, `STYLE=LINE` and `UNDERLINE`, `RAINBOW`) works
 - A hop in a short string gadget box disappears at the top of the hop: the hop stays inside the box, so the part above it is clipped.
 - CygnusEd on chipset (planar) screens can leave a ghost: CygnusEd draws its own cursor under ours and on planar screens it is not kept covered.
 
-`GADGETS=OFF` leaves string gadgets to Intuition. `API=OFF` refuses programs that ask through the port. `EXCLUDE=More,"Shell Process"` keeps the cursor out of single programs; [docs/USAGE.md](docs/USAGE.md) says which name each kind of window is matched by. `HappyCursorPrefs` (needs MUI) edits all settings in a window, with these on its Programs page. `QUIET` stops all messages (errors, warnings) from this run and from the running copy.
+`GADGETS=OFF` leaves string gadgets to Intuition. `API=OFF` refuses programs that ask through the port. `EXCLUDE=More,"Shell Process"` keeps the cursor out of single programs; [docs/USAGE.md](docs/USAGE.md) says which name each kind of window is matched by. `HappyCursorPrefs` (needs MUI) edits all settings in a window, with these on its Programs page, and saves them to `ENV:HappyCursor.prefs`, which HappyCursor reads when it starts (a rerun changes only the options typed). `QUIET` stops all messages (errors, warnings) from this run and from the running copy.
 
 ## Planar and RTG screens
 

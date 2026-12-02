@@ -6,7 +6,7 @@
                 [HEIGHT=<px>] [HOP=<ms>] [TYPING=JUMP|STILL] [GADGETS=ON|OFF]
                 [API=ON|OFF] [EXCLUDE=<program>,...] [GRADIENT=<stops>|NONE] [QUIT]
 
-The first run starts a background process named `HappyCursor` and returns at once. A later run does not start a second copy: it sends its options to the running copy (it prints `HappyCursor: running copy updated`). Only the options you give change; everything else keeps its value. Starting from Workbench takes no options and uses the defaults.
+The first run starts a background process named `HappyCursor` and returns at once. A later run does not start a second copy: it sends its options to the running copy (it prints `HappyCursor: running copy updated`). Only the options you give change; everything else keeps its value, and `ENV:HappyCursor.prefs` is not read again. Starting from Workbench takes no options and uses the defaults.
 
 Times are in milliseconds and are rounded down to 20 ms steps (one video frame at 50 Hz); anything below 20 becomes 20. The program counts real video frames, so times hold when the machine is busy.
 
@@ -84,7 +84,7 @@ Which colour is used depends on the screen:
 
 ## HappyCursorPrefs
 
-`HappyCursorPrefs` (needs MUI 3.8 and the up-mcc classes that ship with the UP-Term kit) edits every setting in a window and writes it as one line of the options above to `ENV:HappyCursor.prefs`. HappyCursor reads that line at start, before its own arguments. Save keeps the line over a reboot (`ENVARC:`), Use only until the reboot; both update a running copy.
+`HappyCursorPrefs` (needs MUI 3.8 and the up-mcc classes that ship with the UP-Term kit) edits every setting in a window and writes it as one line of the options above to `ENV:HappyCursor.prefs`. HappyCursor reads that line only when it starts (no copy running yet), before its own arguments. A later run never reads the file: it changes the options you type and nothing else. Save keeps the line over a reboot (`ENVARC:`), Use only until the reboot; both also hand the whole line to a running copy, so the change shows at once.
 
 - Presets: whole looks and single parts. A preset leaves the Programs page and Quiet alone.
 - Cursor: style, width, blink times, colour, rainbow, jump and typing.

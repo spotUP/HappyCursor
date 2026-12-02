@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ENV:HappyCursor.prefs` is read only at the first start. A rerun changes the options typed and nothing else (before, every rerun put the whole prefs line into the running copy first). Save and Use in HappyCursorPrefs hand their line to the running copy themselves.
+- `EXCLUDE`: a list entry with a path (`C:More`) matches by its file name; a Shell back at its prompt is no longer taken for the last command it ran; a new console of an excluded program no longer shows the cursor for its first frames.
+- HappyCursorPrefs: `COLOR=0xRRGGBB` in the prefs line is read as a colour, not as pen 0; Use and Save no longer leave a file handle open.
 - `EXCLUDE=<program>,...`: programs that never get the cursor, matched by the command or task name that owns the window (console windows, string gadgets, API clients); `EXCLUDE=` clears the list. A rerun forwards it to the running copy.
 - `API=ON|OFF`: switch for programs that ask through the port (CygnusEd and GoldED scripts, DOpus); off refuses `HC_SHOW` with the new error `HCERR_OFF` (ARexx return code 10).
 - HappyCursorPrefs: new Programs page with the String Gadgets (`GADGETS`) and Editors (`API`) switches and an editable list for `EXCLUDE`. Its defaults now match HappyCursor's (`TYPING=STILL`), and it no longer reads `GADGETS` as the gradient.
