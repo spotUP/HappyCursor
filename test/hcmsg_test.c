@@ -140,6 +140,13 @@ int main(void)
         CHECK(hcLiveMode(12, 22, 1, 0, 0, 0, 10, 20, 8, 8, 0, 1) == (3 | HC_INCELL));         /* empty rect: mask only */
         CHECK(hcLiveMode(9, 22, 9, 15, 18, 22, 10, 20, 8, 8, 0, 1) == 1);                    /* squash: wider than the cell */
     }
+    {   /* hcClip: CygnusEd's cursor fill in the cell a hop reaches is mirrored into the saved box only where they meet */
+        WORD c[4];
+        CHECK(hcClip(36, 46, 43, 53, 36, 51, 43, 61, c) && c[0] == 36 && c[1] == 51 && c[2] == 43 && c[3] == 53);   /* cell above, hop part */
+        CHECK(hcClip(36, 54, 43, 61, 36, 51, 43, 61, c) && c[1] == 54 && c[3] == 61);                               /* the cell itself */
+        CHECK(!hcClip(44, 54, 51, 61, 36, 51, 43, 61, c));                                                          /* the next cell: untouched */
+        CHECK(!hcClip(36, 38, 43, 45, 36, 46, 43, 53, c));                                                          /* above a grounded box */
+    }
     {   /* hcAppMask: CygnusEd's white block on a planar cell is found, so the hop and blink-off mask it */
         static const UBYTE plain[2 * 16] = { 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  0, 1, 0, 0 };
         static const UBYTE ced[2 * 16] = { 2, 3, 3, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0,  2, 3, 2, 2 };   /* bg 0 ^ 2, text 1 ^ 2 */

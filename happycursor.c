@@ -650,11 +650,41 @@ static void follow(struct Layer *l, WORD x, WORD y, WORD w, WORD h)
     if (!cfg.rainbow || !active || rbScr == r->win->WScreen) { noCop = 1; draw(r, active); noCop = 0; }
 }
 
+/* A pen cell's saved pixels hold the screen as it would be without us. An app's COMPLEMENT RectFill over a drawn box
+   (CygnusEd moving its cursor into the cell a hop reaches) flips the screen there: the same flip goes into the saved
+   pixels and into what fill() drew, so erase() still puts back the screen without us. Before, intact() saw pixels it
+   did not draw, erase() left ours on screen, flipped, and every later save held them: a ghost cell (SW-10c, AGA rig
+   32, 2026-12-02). The caller holds the layer, as draw() and erase() do, so neither runs between the app's flip and
+   ours */
+static void compMirror(struct RastPort *rp, LONG x0, LONG y0, LONG x1, LONG y1, struct Library *g)
+{
+    struct Rec *r;
+    struct RastPort srp;
+    WORD c[4], st, x, y;
+    for (r = recs; r < recs + MAXUNITS; r++) {
+        if (!r->unit || !r->api || r->live || !r->drawn || !r->save || !r->pix || r->sd > 8 || r->win->WLayer != rp->Layer) continue;
+        if (!hcClip(x0, y0, x1, y1, r->bx0, r->by0, r->bx1, r->by1, c)) continue;
+        InitRastPort(&srp); srp.BitMap = r->save; srp.Mask = rp->Mask; SetDrMd(&srp, COMPLEMENT);
+        oldRectFill(&srp, c[0] - r->bx0, c[1] - r->by0, c[2] - r->bx0, c[3] - r->by0, g);
+        st = (r->bx1 - r->bx0 + 16) & ~15;
+        for (y = c[1] - r->by0; y <= c[3] - r->by0; y++)
+            for (x = c[0] - r->bx0; x <= c[2] - r->bx0; x++) r->pix[(LONG)y * st + x] ^= rp->Mask & ((1 << r->sd) - 1);
+    }
+}
+
 static void newRectFill(__reg("a1") struct RastPort *rp, __reg("d0") LONG x0, __reg("d1") LONG y0, __reg("d2") LONG x1,
                         __reg("d3") LONG y1, __reg("a6") struct Library *g)
 {
+    struct Rec *r;
     inPatch++;
-    oldRectFill(rp, x0, y0, x1, y1, g);
+    for (r = recs; r < recs + MAXUNITS; r++)   /* a quick look first: the layer is locked only for a drawn pen cell */
+        if ((rp->DrawMode & COMPLEMENT) && rp->Layer && r->unit && r->api && !r->live && r->drawn && r->win->WLayer == rp->Layer) break;
+    if (r < recs + MAXUNITS && FindTask(NULL) != mainTask) {
+        LockLayerRom(rp->Layer);
+        oldRectFill(rp, x0, y0, x1, y1, g);
+        compMirror(rp, x0, y0, x1, y1, g);
+        UnlockLayerRom(rp->Layer);
+    } else oldRectFill(rp, x0, y0, x1, y1, g);
     if ((rp->DrawMode & COMPLEMENT) && rp->Layer && x1 - x0 < 64 && y1 - y0 < 64 && FindTask(NULL) != mainTask) {
         /* the app may hold its layer, which our main loop could be waiting for under sem: no wait here; the main
            loop takes the call over at its next frame.

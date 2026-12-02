@@ -158,6 +158,15 @@ static int hcLiveMode(WORD px, WORD py, WORD x0, WORD y0, WORD x1, WORD y1, WORD
     return (in && own ? 3 : 0) | in;
 }
 
+/* The part of rect (x0,y0)-(x1,y1) inside box (bx0,by0)-(bx1,by1), into c[4] as x0, y0, x1, y1; 0: they do not meet.
+   An app's complement fill is mirrored into a pen cell's saved pixels only there (compMirror) */
+static int hcClip(LONG x0, LONG y0, LONG x1, LONG y1, WORD bx0, WORD by0, WORD bx1, WORD by1, WORD *c)
+{
+    c[0] = (WORD)(x0 > bx0 ? x0 : bx0); c[1] = (WORD)(y0 > by0 ? y0 : by0);
+    c[2] = (WORD)(x1 < bx1 ? x1 : bx1); c[3] = (WORD)(y1 < by1 ? y1 : by1);
+    return c[0] <= c[2] && c[1] <= c[3];
+}
+
 /* A pen cell (planar or 8-bit screen) under an app's own COMPLEMENT cursor: every pen flipped by one mask, so no pixel
    in the background pen and each one flipped back is background or text. Returns that mask, 0 when the cell shows no
    such cursor. The commonest pen is the flipped background: a flipped text pen fits as well, swapping the two.
