@@ -139,6 +139,7 @@ static UBYTE rbExcl;                /* rbPen is ours alone (ObtainPen); else it 
 static LONG rbAcc;                  /* rbSteps: hop-scaled ticks toward the next step */
 static WORD jt;                     /* JUMP phase, ticks into the hop */
 static struct UCopList *rbList;
+static UBYTE rbOpen;                /* rbCopper may give sem up while the display is remade (the main loop's scroll step) */
 static UBYTE noCop, rbStale;        /* in the BeginIO patch: no copper rebuild (small caller stacks); one is owed */
 static struct Screen *obScr;        /* COLOR: the pen ObtainBestPen gave on this screen */
 static WORD obPen = -1;
@@ -1025,9 +1026,17 @@ static void rbCopper(WORD y0, WORD y1)
     if (aga) CMOVE(ucl, *bc3, rbBc3);
     CEND(ucl);
     Forbid(); vp->UCopIns = ucl; Permit();
-    RethinkDisplay();
-    if (old) { FreeCopList(old->FirstCopList); FreeMem(old, sizeof(*old)); }
     rbList = ucl; rbY0 = y0; rbY1 = y1;
+    /* RethinkDisplay sleeps until the next frame. The scroll step runs it on every tick, so sem was held, asleep,
+       about half of all time: an app's cursor fill (CygnusEd's "on", a string gadget's) then found sem taken, ours
+       stayed erased until the next tick and was gone for 1 to 2 frames on most keys ("it flickers one frame every
+       time i press a key", owner, AGA rig 32, 2026-12-02; per-frame bitmap samples: gone 2 to 3 frames on 4 of 4
+       keys before, none on 3 of 4 after), and a console write waited out the sleep. No record is in use at the
+       scroll step: sem is free while the display is remade */
+    if (rbOpen) ReleaseSemaphore(&sem);
+    RethinkDisplay();
+    if (rbOpen) ObtainSemaphore(&sem);
+    if (old) { FreeCopList(old->FirstCopList); FreeMem(old, sizeof(*old)); }
 }
 
 /* the display window's left edge in low resolution beam pixels (DIWSTRT bits 7-0), from the screen's own
@@ -1547,7 +1556,7 @@ static void run(void)
                 rbK = (rbK + n) & 127;
                 rbOff = (WORD)(((rbK < 64 ? ease[rbK] : ease[128 - rbK]) * (rbY1 - rbY0 + 1)) >> 8);
             }
-            rbCopper(rbY0, rbY1);
+            rbOpen = 1; rbCopper(rbY0, rbY1); rbOpen = 0;
         }
         for (r = recs; r < recs + MAXUNITS; r++) {
             WORD active, want;
