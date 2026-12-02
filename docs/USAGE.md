@@ -31,7 +31,7 @@ Types: `/K/N` is a keyword with a number, `/K` a keyword with text, `/S` a switc
 | `NOJUMP` | switch | | present or absent; stops hopping | `HappyCursor NOJUMP` |
 | `HEIGHT` | number, px | 16 | 0 or more; hop height | `HappyCursor JUMP HEIGHT=4` |
 | `HOP` | number, ms | 400 | at least 80 (smaller values are raised to 80); time of one hop | `HappyCursor JUMP HOP=600` |
-| `TYPING` | text | JUMP | `JUMP` or `STILL` (first letter, any case) | `HappyCursor TYPING=STILL` |
+| `TYPING` | text | STILL | `JUMP` or `STILL` (first letter, any case) | `HappyCursor TYPING=STILL` |
 | `GADGETS` | text | ON | `ON` or `OFF` (any case) | `HappyCursor GADGETS=OFF` |
 | `QUIT` | switch | | present or absent; stops the running copy | `HappyCursor QUIT` |
 
@@ -83,7 +83,7 @@ Common setups:
     HappyCursor STYLE=UNDERLINE WIDTH=3 COLOR=#00FF00
     HappyCursor STYLE=LINE PEN=2                     ; bar in palette pen 2
     HappyCursor JUMP HEIGHT=8 HOP=500                ; small, slow hop
-    HappyCursor JUMP TYPING=STILL                    ; hop only while idle
+    HappyCursor JUMP TYPING=JUMP                     ; hop while typing too
     HappyCursor RAINBOW SPEED=2                      ; slower rainbow
     HappyCursor JUMP RAINBOW BARS=JUMP               ; rainbow rides with the hop
 
