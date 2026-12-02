@@ -60,7 +60,7 @@ All times are in milliseconds, rounded down to 20 ms steps (minimum 20). Full de
 | `JUMP` / `NOJUMP` | Hopping cursor on or off | off |
 | `HEIGHT=<px>` | Hop height | 16 |
 | `HOP=<ms>` | Hop pace: one hop takes twice this time (minimum 80); also paces the rainbow, with or without JUMP | 400 |
-| `TYPING=JUMP/STILL` | Keep hopping or rest while typing (STILL stays down until 600 ms after the last key) | JUMP |
+| `TYPING=JUMP/STILL` | Keep hopping or rest while typing (STILL stays down until 600 ms after the last key) | STILL |
 | `GADGETS=ON/OFF` | Cursor effect in Intuition string gadgets | ON |
 | `QUIET` | Print nothing, not even errors or warnings; return codes stay | |
 | `QUIT` | Stop the running copy | |

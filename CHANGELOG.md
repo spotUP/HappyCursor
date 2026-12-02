@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `TYPING=STILL` is now the default: a hopping cursor rests while you type and hops again 600 ms after the last key. `TYPING=JUMP` keeps the old behaviour.
 - String gadgets: the cursor in the active Intuition string gadget (old style, GadTools, requesters, BOOPSI strgclass) gets the HappyCursor style and effects, hop clipped to the gadget box. On by default; `GADGETS=OFF` turns it off, a rerun forwards it to the running copy. A running copy older than this option is left unchanged (warning, return code 5) instead of being written past its port. Not yet tested on a real Kickstart.
 - Cursor-report API: programs that draw their own cursor send its window and cell to the `HappyCursor` port (`HC_SHOW`, `HC_HIDE`, `HC_GONE`; public header `include/happycursor.h`, version 1) and get the same effect as console windows. Every message is validated; bad ones are refused with an error code.
 - The port takes ARexx commands too (`SHOW`, `CELL`, `HIDE`, `GONE`); clients `rexx/HappyCED.rexx` (CygnusEd) and `rexx/HappyGoldED.rexx` (GoldED), editor commands unverified.
