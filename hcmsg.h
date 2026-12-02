@@ -143,3 +143,27 @@ static ULONG hcEncode(ULONG v, int solid, const ULONG *code, const ULONG *from)
     }
     return v;
 }
+
+/* A rerun writes its settings into the running copy's port. A copy older than GADGETS has a smaller struct Cfg there,
+   and writing a newer field went past its port (SW-8d). Since GADGETS the port's ln_Pri holds sizeof(struct Cfg);
+   older copies leave it 0 (MEMF_CLEAR), and then only v1.0's fields (up to still, size old) may be written.
+   1 when the field ending at byte end fits */
+static int hcCfgFits(LONG pri, LONG old, LONG end) { return end <= (pri > 0 ? pri : old); }
+
+/* a string gadget's cursor cell from its box l,t,bw x bh (window pixels), the text justification (HCJ_*), the
+   pixel width of the visible text (vis), of the text left of the cursor (pre) and of the cursor's character (cw),
+   and the font height fh. The cell stays inside the box. 0 when the box is empty */
+enum { HCJ_LEFT, HCJ_CENTER, HCJ_RIGHT };
+static int hcSgCell(WORD l, WORD t, WORD bw, WORD bh, WORD just, WORD vis, WORD pre, WORD cw, WORD fh, WORD *c)
+{
+    WORD x;
+    if (bw <= 0 || bh <= 0) return 0;
+    if (vis > bw) vis = bw;
+    if (cw < 1) cw = 1;
+    if (cw > bw) cw = bw;
+    if (fh > bh) fh = bh;
+    x = l + (just == HCJ_RIGHT ? bw - vis : just == HCJ_CENTER ? (bw - vis) >> 1 : 0) + (pre < 0 ? 0 : pre);
+    if (x > l + bw - cw) x = l + bw - cw;   /* end of a full box: the cell sits on the last column */
+    c[0] = x; c[1] = t + ((bh - fh) >> 1); c[2] = cw; c[3] = fh;
+    return 1;
+}
