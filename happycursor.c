@@ -536,7 +536,8 @@ static void follow(struct Layer *l, WORD x, WORD y, WORD w, WORD h)
     struct Rec *r;
     WORD active;
     for (r = recs; r < recs + MAXUNITS; r++)
-        if (r->unit && r->api && r->live && r->own && r->appOn && r->win->WLayer == l) break;
+        /* not the string gadget record: Intuition's complement cursor there is covered by sgClean, sgPoll moves ours */
+        if (r->unit && r->api && r->live && r->own && r->appOn && r->owner != &sgOwner && r->win->WLayer == l) break;
     if (r == recs + MAXUNITS || w != r->gw || h != r->gh) return;
     active = r->win == IntuitionBase->ActiveWindow;
     if ((x != r->gx || y != r->gy) && liveRect(r, x, y, x + w - 1, y + h - 1, 2, 0)) {
@@ -868,8 +869,10 @@ static void sgClean(struct Rec *r)
     struct RastPort rp = *r->win->RPort;
     SetFont(&rp, sg.font);
     SetSoftStyle(&rp, 0, 0xff);
-    SetABPenDrMd(&rp, r->fg, r->bg, JAM2);
     rp.Mask = 0xff;
+    SetABPenDrMd(&rp, r->bg, r->bg, JAM2);
+    RectFill(&rp, r->gx, r->gy, r->gx + r->gw - 1, r->gy + r->gh - 1);   /* the end cell is wider than its space */
+    SetAPen(&rp, r->fg);
     Move(&rp, r->gx, r->gy + sg.font->tf_Baseline);
     Text(&rp, (STRPTR)&sg.c, 1);
 }
@@ -1215,7 +1218,9 @@ static void sgPoll(struct Window *act)
            At most 255 characters: a box never shows more, and the WORD widths cannot overflow */
         if (hcSgCell(l, t, bw, bh, just, (WORD)TextLength(&trp, buf + disp, n - disp > 255 ? 255 : n - disp),
                      (WORD)TextLength(&trp, buf + disp, pos - disp > 255 ? 255 : pos - disp),
-                     (WORD)TextLength(&trp, &sg.c, 1), (WORD)font->tf_YSize, c)) {
+                     /* past the text Intuition's complement block is the font's nominal width, not a space's:
+                        a space-wide cell left its right half showing (rig 32, proportional font, 2026-12-02) */
+                     pos < n ? (WORD)TextLength(&trp, &sg.c, 1) : (WORD)font->tf_XSize, (WORD)font->tf_YSize, c)) {
             if (r && r->win != act) { m.hm_Type = HC_GONE; apiDo(&m, r->win, &sgOwner); r = NULL; }
             if (r && r->drawn && (sg.font != font || sg.x0 != l || sg.y0 != t) && r->owner) erase(r);   /* another gadget, same window */
             if (r && r->drawn && !intact(r)) r->drawn = 0;   /* Intuition redrew the text (and its cursor): clean and draw again */
