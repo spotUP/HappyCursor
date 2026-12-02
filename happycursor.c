@@ -95,6 +95,8 @@ struct Rec {
     UBYTE own;                       /* live: this app was seen with a complement cursor of its own */
     UBYTE off;                       /* live: the blink's off phase; the app's own cursor is masked, not uncovered */
     WORD ax, ay;                     /* the cell (gx, gy) it left */
+    WORD ty;                         /* API CELL report: top of the app's text area; a hop clips there, not over the
+                                        app's own lines above it (CED's status line, rig 32, 2026-12-02). 0: none */
     ULONG code[8], from[8];          /* HC_NCODE each; hcmsg.h carries code and must come after entry() */
 };
 
@@ -324,7 +326,7 @@ static struct Rec *apiFind(struct Window *w, struct MsgPort *o, int add)
     if (!add || !fr) return NULL;
     fr->unit = (struct Unit *)w; fr->api = 1; fr->win = w; fr->owner = o;
     fr->pstate = 0; fr->appOn = 1; fr->conShown = 0; fr->drawn = 0; fr->hold = 0; fr->typed = 0;
-    fr->own = 0; fr->away = 0; fr->off = 0;
+    fr->own = 0; fr->away = 0; fr->off = 0; fr->ty = 0;
     return fr;
 }
 
@@ -943,7 +945,7 @@ static void draw(struct Rec *r, int active)
     }
     w = r->win; x = r->gx; y = r->gy;
     if (r->owner == &sgOwner) { lx0 = sg.x0; ly0 = sg.y0; lx1 = sg.x1; ly1 = sg.y1; }   /* a hop stays inside the gadget, off its bevel */
-    else { lx0 = w->BorderLeft; ly0 = w->BorderTop; lx1 = w->Width - w->BorderRight - 1; ly1 = w->Height - w->BorderBottom - 1; }
+    else { lx0 = w->BorderLeft; ly0 = r->ty > w->BorderTop ? r->ty : w->BorderTop; lx1 = w->Width - w->BorderRight - 1; ly1 = w->Height - w->BorderBottom - 1; }
     x0 = x; y0 = y; x1 = x + r->gw - 1; y1 = y + r->gh - 1;
     if (cfg.style == LINE && wd < r->gw) x1 = x + wd - 1;
     if (cfg.style == UNDERLINE && wd < r->gh) y0 = y1 - wd + 1;
@@ -1179,12 +1181,15 @@ static void apiMsg(struct Message *mn)
             w = b ? b->win : x.hm_Window == HC_ACTIVE ? IntuitionBase->ActiveWindow : x.hm_Window;
             if (!w || !alive(w, NULL)) e = HCERR_WINDOW;
             else {
+                WORD ty = 0;
                 if (x.hm_Type == HCX_CELL) {   /* character cell of the RastPort's font, from the inner top left */
                     WORD cw = (WORD)w->RPort->TxWidth, ch = (WORD)w->RPort->TxHeight;
                     x.hm_X = w->BorderLeft + x.hm_Width + x.hm_X * cw; x.hm_Y = w->BorderTop + x.hm_Height + x.hm_Y * ch;
+                    ty = w->BorderTop + x.hm_Height;   /* before hm_Height becomes the cell height */
                     x.hm_Width = cw; x.hm_Height = ch; x.hm_Type = HC_SHOW;
                 }
                 e = apiDo(&x, w, mn->mn_ReplyPort);
+                if (!e && x.hm_Type == HC_SHOW && (b = apiFind(w, mn->mn_ReplyPort, 0))) b->ty = ty;
             }
         }
         rx->rm_Result1 = e ? 10 : 0; rx->rm_Result2 = 0;
