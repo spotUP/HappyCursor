@@ -91,6 +91,17 @@ int main(void)
                 CHECK(!hcDecode(px[i], code, from, &o) && o == px[i]);   /* plain app pixels are left alone */
             }
             CHECK(hcEncode(0x123456, 0, code, from) == 0x123456);        /* a third colour is not ours to draw on */
+            /* the mask (blink off over the app's own cursor): complemented pixels look plain, plain ones stay */
+            for (i = 0; i < 4; i++) {
+                v = hcEncode(px[i], 2, code, from);
+                if (!(i & 1)) { CHECK(v == px[i]); CHECK(hcEncode(hcEncode(px[i], 0, code, from), 2, code, from) == px[i]); continue; }
+                CHECK(v != px[i - 1] && !((v ^ px[i - 1]) & 0xe0e0e0));                    /* shows as the plain colour */
+                CHECK(hcEncode(v, 2, code, from) == v);
+                CHECK(hcDecode(v, code, from, &o) && o == px[i]);
+                CHECK(hcDecode(~v & HC_RGB, code, from, &o) && o == px[i - 1]);           /* the app's cursor left */
+                CHECK(hcEncode(hcEncode(px[i], 0, code, from), 2, code, from) == v);      /* on phase to off phase */
+                CHECK(hcEncode(v, 0, code, from) == hcEncode(px[i], 0, code, from));      /* and back */
+            }
             /* happycursor.c tells the app's own complement cursor under ours by the odd codes: the app's cursor
                leaving the cell must turn every odd code into an even one */
             for (i = 0; i < 4; i++) for (solid = 0; solid < 2; solid++) {

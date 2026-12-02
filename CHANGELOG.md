@@ -4,6 +4,7 @@
 
 - Cursor-report API: programs that draw their own cursor send its window and cell to the `HappyCursor` port (`HC_SHOW`, `HC_HIDE`, `HC_GONE`; public header `include/happycursor.h`, version 1) and get the same effect as console windows. Every message is validated; bad ones are refused with an error code.
 - The port takes ARexx commands too (`SHOW`, `CELL`, `HIDE`, `GONE`); clients `rexx/HappyCED.rexx` (CygnusEd) and `rexx/HappyGoldED.rexx` (GoldED), editor commands unverified.
+- An editor that keeps its own cursor under ours (CygnusEd): on screens deeper than 8 bit that cursor no longer leaves ghosts and no longer shows while ours is in the off phase of its blink.
 - `make test` also runs the host test of the API checks and ARexx parser.
 - RAINBOW on a screen with no free pen: the colour no longer spills onto pixels left of the cursor (the copper wait now rounds up to its 4-pixel grid).
 

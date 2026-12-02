@@ -90,8 +90,11 @@ static LONG hcParseRexx(const char *s, struct HappyCursorMsg *m)
    cursor's own rows; text and its complement in the solid rows of a hop). A complement by the app turns code[i] into
    ~code[i], which reads as "~from[i] is under here". So erase needs no memory, and finds our pixels after a scroll too.
    The codes of one colour differ in bits 3 and 4 of blue and bit 3 of green: no visible difference, and a 15 or 16 bit
-   screen keeps those bits. Colours are compared by the top 5 bits of each gun for the same reason. */
-#define HC_NCODE 6
+   screen keeps those bits. Colours are compared by the top 5 bits of each gun for the same reason.
+   Codes 6 and 7 are the mask: the blink's off phase over the app's own cursor. They look like the plain background
+   and text (bit 3 or 4 of red apart) and lie on the app's complemented pixels, so the app's cursor does not show
+   while ours is off (owner, rig 32, 2026-12-02: "it blinks between white and blue"). */
+#define HC_NCODE 8
 #define HC_RGB 0xffffffUL
 static int hcSame(ULONG a, ULONG b) { return !((a ^ b) & 0xf8f8f8UL); }
 
@@ -103,6 +106,7 @@ static int hcCodes(ULONG bg, ULONG fg, ULONG cur, ULONG *code, ULONG *from)
     from[0] = bg & HC_RGB; from[1] = ~bg & HC_RGB; from[2] = from[4] = fg & HC_RGB; from[3] = from[5] = ~fg & HC_RGB;
     code[0] = cur ^ 0x08; code[1] = cur ^ 0x10; code[2] = txt ^ 0x0800; code[3] = txt ^ 0x1000;
     code[4] = cur ^ 0x0808; code[5] = cur ^ 0x0810;
+    from[6] = from[1]; from[7] = from[3]; code[6] = bg ^ 0x080000UL; code[7] = fg ^ 0x100000UL;
     for (i = 0; i < HC_NCODE; i++) {
         code[i] &= HC_RGB;
         for (k = 0; k < 4; k++) if (hcSame(code[i], from[k])) return 0;   /* from[0..3] holds its own complements */
@@ -123,8 +127,8 @@ static int hcDecode(ULONG v, const ULONG *code, const ULONG *from, ULONG *out)
     return 0;
 }
 
-/* what the cursor shows where the screen shows v (solid: a hop's rows above the cell); v itself where the app's pixel
-   is neither of its two colours nor their complements. The complements are tried first: on black and white
+/* what the cursor shows where the screen shows v (solid 1: a hop's rows above the cell; solid 2: the mask, which
+   leaves plain pixels plain); v itself where the app's pixel is neither of its two colours nor their complements. The complements are tried first: on black and white
    (~bg == fg) the app's own cursor is under ours as a rule, and there fg is its background */
 static ULONG hcEncode(ULONG v, int solid, const ULONG *code, const ULONG *from)
 {
@@ -132,6 +136,7 @@ static ULONG hcEncode(ULONG v, int solid, const ULONG *code, const ULONG *from)
     ULONG t;
     int i, k;
     hcDecode(v, code, from, &t);
+    if (solid == 2) return hcSame(t, from[1]) ? code[6] : hcSame(t, from[3]) ? code[7] : t;
     for (i = 0; i < 4; i++) {
         k = order[i];
         if (hcSame(t, from[k])) return code[k > 1 && solid ? k + 2 : k];

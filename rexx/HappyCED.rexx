@@ -8,7 +8,8 @@
    off; STATUS 46 / 47 are the column / line in the file, 42 / 43 the left column / top line shown). OX / OY: CED's
    text starts 16 / 8 pixels right of / below the window's inner top left (text at window 20,22, borders 4,14,
    Topaz 8, default screen font); change them if your borders or CED layout differ.
-   CygnusEd keeps drawing its own cursor; HappyCursor draws over it */
+   CygnusEd keeps drawing its own cursor (4.20 has no command to hide it or stop it); HappyCursor draws over it and,
+   on screens deeper than 8 bit, keeps it covered while its own blink is off */
 OX = 16; OY = 8
 EDPORT = 'rexx_ced'
 options results
