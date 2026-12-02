@@ -140,6 +140,20 @@ int main(void)
         CHECK(hcLiveMode(12, 22, 1, 0, 0, 0, 10, 20, 8, 8, 0, 1) == (3 | HC_INCELL));         /* empty rect: mask only */
         CHECK(hcLiveMode(9, 22, 9, 15, 18, 22, 10, 20, 8, 8, 0, 1) == 1);                    /* squash: wider than the cell */
     }
+    {   /* hcAppMask: CygnusEd's white block on a planar cell is found, so the hop and blink-off mask it */
+        static const UBYTE plain[2 * 16] = { 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  0, 1, 0, 0 };
+        static const UBYTE ced[2 * 16] = { 2, 3, 3, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0,  2, 3, 2, 2 };   /* bg 0 ^ 2, text 1 ^ 2 */
+        static const UBYTE inv[2 * 16] = { 255, 254, 254, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0,  255, 254, 255, 255 };
+        static const UBYTE three[2 * 16] = { 2, 3, 5, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0,  2, 3, 2, 2 };
+        static const UBYTE blank[2 * 16] = { 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0,  2, 2, 2, 2 };
+        CHECK(hcAppMask(plain, 4, 2, 16, 0, 1) == 0);    /* text on background: no app cursor */
+        CHECK(hcAppMask(ced, 8, 1, 16, 0, 1) == 2);      /* the white block over text: mask 2 */
+        CHECK(hcAppMask(ced, 4, 2, 16, 0, 1) == 2);      /* two rows, padded stride */
+        CHECK(hcAppMask(inv, 4, 2, 16, 0, 1) == 255);    /* 8 planes, Mask 0xff */
+        CHECK(hcAppMask(three, 4, 2, 16, 0, 1) == 0);    /* a third pen: not a flip */
+        CHECK(hcAppMask(blank, 4, 2, 16, 0, 1) == 2);    /* the block over a space */
+        CHECK(hcAppMask(ced, 4, 2, 16, 0, 2) == 0);      /* flipped text pen is not the text pen: no */
+    }
 
     printf(bad ? "[ERROR] %d API checks failed\n" : "[OK] API message checks\n", bad);
     return bad != 0;

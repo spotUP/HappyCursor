@@ -158,6 +158,30 @@ static int hcLiveMode(WORD px, WORD py, WORD x0, WORD y0, WORD x1, WORD y1, WORD
     return (in && own ? 3 : 0) | in;
 }
 
+/* A pen cell (planar or 8-bit screen) under an app's own COMPLEMENT cursor: every pen flipped by one mask, so no pixel
+   in the background pen and each one flipped back is background or text. Returns that mask, 0 when the cell shows no
+   such cursor. The commonest pen is the flipped background: a flipped text pen fits as well, swapping the two.
+   Without it the planar path saved and put back CygnusEd's white block, which showed in the cell while ours hopped
+   or blinked off (owner, AGA rig 32, 2026-12-02). shortcut: a cell all in one other pen (a block glyph) reads as a
+   cursor too; upgrade: take the mask from the app's RectFill call */
+static UBYTE hcAppMask(const UBYTE *p, WORD w, WORD h, WORD stride, UBYTE bg, UBYTE fg)
+{
+    UBYTE a = p[0], b = p[0], m;
+    LONG na = 0, nb = 0;
+    WORD x, y;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            UBYTE v = p[(LONG)y * stride + x];
+            if (v == bg) return 0;
+            if (v == a) na++;
+            else if (!nb || v == b) { b = v; nb++; }
+            else return 0;   /* a third pen: not one flip of background and text */
+        }
+    m = (UBYTE)((nb > na ? b : a) ^ bg);
+    if (nb && (UBYTE)((nb > na ? a : b) ^ m) != fg) return 0;
+    return m;
+}
+
 /* A rerun writes its settings into the running copy's port. A copy older than GADGETS has a smaller struct Cfg there,
    and writing a newer field went past its port (SW-8d). Since GADGETS the port's ln_Pri holds sizeof(struct Cfg);
    older copies leave it 0 (MEMF_CLEAR), and then only v1.0's fields (up to still, size old) may be written.

@@ -92,7 +92,9 @@ struct Rec {
     struct MsgPort *owner;           /* API from ARexx: the script's reply port the record is bound to, else NULL */
     UBYTE live;                      /* drawn as code colours with no saved pixels (hcmsg.h, "Live cells") */
     UBYTE appCur, away;              /* live: drawn over the app's own complement cursor; that cursor left our cell */
-    UBYTE own;                       /* live: this app was seen with a complement cursor of its own */
+    UBYTE own;                       /* this app was seen with a complement cursor of its own (live, or a pen cell) */
+    UBYTE am;                        /* pen cell: the app's complement mask last seen (hcAppMask), 0: none yet */
+    WORD bx0, by0, bx1, by1;         /* pen cell: the box saved and drawn, our rect and the API cell together */
     UBYTE off;                       /* live: the blink's off phase; the app's own cursor is masked, not uncovered */
     WORD ax, ay;                     /* the cell (gx, gy) it left */
     WORD ty;                         /* API CELL report: top of the app's text area; a hop clips there, not over the
@@ -450,7 +452,7 @@ static int fill(struct Rec *r)
     struct Window *w = r->win;
     struct RastPort rp = *w->RPort, srp, trp;   /* a copy: the console's pens and modes stay as they are */
     struct BitMap *sb = w->WScreen->RastPort.BitMap;
-    WORD wd = r->x1 - r->x0 + 1, ht = r->y1 - r->y0 + 1, dep = (WORD)GetBitMapAttr(sb, BMA_DEPTH);
+    WORD wd, ht, dep = (WORD)GetBitMapAttr(sb, BMA_DEPTH);
     WORD solid = r->cy - r->y0;   /* rows of the cell above the cursor's own row */
     /* shortcut: live cells need a deep screen; on a planar or 8-bit one an API cell is still saved and put back,
        and an app with its own complement cursor leaves ghosts there. Upgrade: code pens from ObtainBestPen */
@@ -470,7 +472,16 @@ static int fill(struct Rec *r)
             return 1;
         }
     }
-    if (wd < 1 || ht < 1) return 0;   /* a hop clipped away: only a live cell keeps its mask */
+    r->bx0 = r->x0; r->by0 = r->y0; r->bx1 = r->x1; r->by1 = r->y1;
+    if (r->api && dep <= 8) {   /* a pen cell: the API cell is saved and drawn too, its rest masked (hcAppMask) */
+        if (r->bx0 > r->bx1 || r->by0 > r->by1) { r->bx0 = r->gx; r->by0 = r->gy; r->bx1 = r->gx; r->by1 = r->gy; }
+        if (r->gx < r->bx0) r->bx0 = r->gx;
+        if (r->gy < r->by0) r->by0 = r->gy;
+        if (r->gx + r->gw - 1 > r->bx1) r->bx1 = r->gx + r->gw - 1;
+        if (r->gy + r->gh - 1 > r->by1) r->by1 = r->gy + r->gh - 1;
+    }
+    wd = r->bx1 - r->bx0 + 1; ht = r->by1 - r->by0 + 1;
+    if (wd < 1 || ht < 1) return 0;   /* a hop clipped away: only a live or pen API cell keeps its mask */
     if (r->save && (r->sw < wd || r->sh < ht || r->sd != dep)) dropSave(r);
     if (!r->save) {
         WORD sw = wd < 32 ? 32 : (wd + 15) & ~15, sh = ht < 32 ? 32 : ht;
@@ -482,17 +493,25 @@ static int fill(struct Rec *r)
         r->sw = sw; r->sh = sh; r->sd = dep;
     }
     InitRastPort(&srp); srp.BitMap = r->save;
-    ClipBlit(&rp, r->x0, r->y0, &srp, 0, 0, wd, ht, 0xc0);
+    ClipBlit(&rp, r->bx0, r->by0, &srp, 0, 0, wd, ht, 0xc0);
     rp.Mask = 0xff; SetDrMd(&rp, JAM1);
     if (dep <= 8) {
-        WORD bg = r->bg, txt = r->pen == bg ? r->fg : bg;
-        LONG i, n = (LONG)((wd + 15) & ~15) * ht;   /* rows are padded to 16 pixels */
-        UBYTE *p = r->pix;
+        WORD bg = r->bg, txt = r->pen == bg ? r->fg : bg, st = (wd + 15) & ~15, x, y, gx;   /* rows padded to 16 */
+        UBYTE m = 0, v, *p;
         InitRastPort(&trp); trp.BitMap = r->tmp;
-        ReadPixelArray8(&srp, 0, 0, wd - 1, ht - 1, p, &trp);
-        LONG top = (LONG)solid * ((wd + 15) & ~15);
-        for (i = 0; i < n; i++, p++) *p = *p == bg || i < top ? (UBYTE)r->pen : (UBYTE)txt;
-        WritePixelArray8(&rp, r->x0, r->y0, r->x1, r->y1, r->pix, &trp);
+        ReadPixelArray8(&srp, 0, 0, wd - 1, ht - 1, r->pix, &trp);
+        gx = r->gx - r->bx0;
+        if (r->api && (m = hcAppMask(r->pix + (LONG)(r->gy - r->by0) * st + gx, r->gw, r->gh, st, (UBYTE)bg, (UBYTE)r->fg)))
+            r->own = 1, r->am = m;
+        /* every pixel of the box: ours in our rect (none in the blink's off phase), the cell without the app's
+           cursor (flipped back by m) in the rest of the cell, the screen's own pixel elsewhere */
+        for (y = 0; y < ht; y++)
+            for (x = 0, p = r->pix + (LONG)y * st; x < wd; x++, p++) {
+                int e = hcLiveMode(r->bx0 + x, r->by0 + y, r->x0, r->y0, r->x1, r->y1, r->gx, r->gy, r->gw, r->gh, r->off, 0);
+                v = (e & HC_INCELL) ? *p ^ m : *p;
+                *p = (e & ~HC_INCELL) == 1 ? (v == bg || y < solid + r->y0 - r->by0 ? (UBYTE)r->pen : (UBYTE)txt) : v;
+            }
+        WritePixelArray8(&rp, r->bx0, r->by0, r->bx1, r->by1, r->pix, &trp);
     } else if (CyberGfxBase) {
         /* no pens to read back: a pixel nearer the background colour than the text colour is background. The cell
            is built in tmp (no layers there) and blitted in, so the window's clipping holds */
@@ -519,13 +538,23 @@ static int fill(struct Rec *r)
 static int intact(struct Rec *r)
 {
     struct RastPort rp = *r->win->RPort, trp;
-    WORD wd = r->x1 - r->x0 + 1, ht = r->y1 - r->y0 + 1;
-    WORD x, y, st = (wd + 15) & ~15;
+    WORD wd = r->bx1 - r->bx0 + 1, ht = r->by1 - r->by0 + 1;
+    WORD x, y, st = (wd + 15) & ~15, flip = r->am != 0;
     UBYTE *now = r->pix + (LONG)r->sw * r->sh, *a = r->pix;
     if (r->live || r->sd > 8) return 1;   /* a live cell has no saved pixels (pix may be NULL): liveRect checks it */
     rp.Mask = 0xff;
     InitRastPort(&trp); trp.BitMap = r->tmp;
-    ReadPixelArray8(&rp, r->x0, r->y0, r->x1, r->y1, now, &trp);
+    ReadPixelArray8(&rp, r->bx0, r->by0, r->bx1, r->by1, now, &trp);
+    /* 2: the app toggled its own complement cursor in the cell over ours (CygnusEd moving its cursor): what we drew,
+       flipped by its mask in the cell, unchanged elsewhere. Else 0 left our pixels there, flipped: a white block */
+    for (y = 0; flip && y < ht; y++)
+        for (x = 0; x < wd; x++) {
+            WORD in = r->bx0 + x >= r->gx && r->bx0 + x < r->gx + r->gw && r->by0 + y >= r->gy && r->by0 + y < r->gy + r->gh;
+            if (now[(LONG)y * st + x] != (in ? a[(LONG)y * st + x] ^ r->am : a[(LONG)y * st + x])) { flip = 0; break; }
+        }
+    if (flip) {
+        for (y = 0; y < ht; y++) for (x = 0; x < wd; x++) if (now[(LONG)y * st + x] != a[(LONG)y * st + x]) return 2;
+    }
     /* only the cell's own columns: the padding of each 16-pixel row holds what lies right of the cell on screen
        here but the transformed save bitmap in pix, so comparing it failed every frame and the string gadget
        cursor was redrawn solid each frame, never blinking (AGA, rig 32, 2026-12-02) */
@@ -533,22 +562,41 @@ static int intact(struct Rec *r)
     return 1;
 }
 
+static void eraseSaved(struct Rec *r, struct Window *w);
 static void erase(struct Rec *r)
 {
     struct Window *w;
-    struct RastPort rp, srp;
     if (!r->drawn) return;
     r->drawn = 0;
     w = r->win;
     /* shortcut: a resize redraws the window from the console's own task; then our pixels are gone */
     if (w->Width != r->winW || w->Height != r->winH) return;
     if (r->live) { liveErase(r); return; }
+    if (r->api) LockLayerRom(w->WLayer);   /* see draw(): the app's complement stays out of the check and restore */
+    eraseSaved(r, w);
+    if (r->api) UnlockLayerRom(w->WLayer);
+}
+
+static void eraseSaved(struct Rec *r, struct Window *w)
+{
+    struct RastPort rp, srp, trp;
+    int ok = 1;
     rp = *w->RPort; rp.Mask = 0xff;
     /* an API app may have drawn over our cell without HC_HIDE first (an ARexx client cannot wait for one): the
        saved pixels go back only while the cell still shows what fill() drew, else they would wipe the app's new ones */
-    if (r->api && !intact(r)) return;
+    if (r->api && !(ok = intact(r))) return;
     InitRastPort(&srp); srp.BitMap = r->save;
-    ClipBlit(&srp, 0, 0, &rp, r->x0, r->y0, r->x1 - r->x0 + 1, r->y1 - r->y0 + 1, 0xc0);
+    if (ok == 2) {   /* the app toggled its cursor over ours: the saved cell goes back toggled as well */
+        WORD wd = r->bx1 - r->bx0 + 1, ht = r->by1 - r->by0 + 1, st = (wd + 15) & ~15, x, y;
+        UBYTE *p = r->pix;
+        InitRastPort(&trp); trp.BitMap = r->tmp;
+        ReadPixelArray8(&srp, 0, 0, wd - 1, ht - 1, p, &trp);
+        for (y = r->gy - r->by0; y < r->gy - r->by0 + r->gh; y++)
+            for (x = r->gx - r->bx0; x < r->gx - r->bx0 + r->gw; x++) p[(LONG)y * st + x] ^= r->am;
+        WritePixelArray8(&rp, r->bx0, r->by0, r->bx1, r->by1, p, &trp);
+        return;
+    }
+    ClipBlit(&srp, 0, 0, &rp, r->bx0, r->by0, r->bx1 - r->bx0 + 1, r->by1 - r->by0 + 1, 0xc0);
 }
 
 
@@ -978,7 +1026,8 @@ static void draw(struct Rec *r, int active)
     if (y1 > ly1) y1 = ly1;
     /* clipped away whole (a hop above the window's or gadget's top): erased, but a live cell over an app's own
        cursor keeps its mask, or that cursor would show */
-    if ((x0 > x1 || y0 > y1) && !(r->live && r->own)) { erase(r); return; }
+    if (r->off && !r->live) x1 = x0 - 1;   /* a pen cell's blink off phase: the mask alone (fill) */
+    if ((x0 > x1 || y0 > y1) && !(r->api && r->own)) { erase(r); return; }
     if (r->drawn && r->live && r->cy == y && r->pen == pen && r->rb == rb) {
         /* a live cell in the same cell and colours: every frame is drawn in place, whatever the mode moved (a hop,
            a squash), and checked: where the app drew (its own cursor, text, a scroll) the cursor is put back, and
@@ -999,11 +1048,15 @@ static void draw(struct Rec *r, int active)
         if (r->ax == r->gx && r->ay == r->gy && !liveRect(r, x, y, x + r->gw - 1, y + r->gh - 1, 2, 0)) return;
         r->away = 0;
     }
+    /* an API cell's app draws its own cursor from its own task: the layer lock keeps its complement out of the
+       read, change, write of erase and fill. Without it a toggle between them was lost: a block left behind */
+    if (r->api) LockLayerRom(w->WLayer);
     erase(r);
     r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1; r->pen = pen; r->rb = rb; r->cy = y;
     r->winW = w->Width; r->winH = w->Height;
     if (r->owner == &sgOwner) sgClean(r);
     r->drawn = (UBYTE)fill(r);
+    if (r->api) UnlockLayerRom(w->WLayer);
 }
 
 static void conWrite(struct Rec *r, char *s, LONG n)
@@ -1386,10 +1439,10 @@ static void run(void)
             want = r->appOn && !r->conShown && (!active || r->hold > 0 || phaseOn || cfg.jump);   /* a hop is motion enough: no blink */
             /* an app that keeps its own cursor (CygnusEd) would show it in our off phase: there the cell stays
                drawn, as the mask */
-            r->off = !want && r->api && r->live && r->own && r->appOn;
+            r->off = !want && r->api && r->own && r->appOn;
             if (r->hold > 0) r->hold -= d;
             if (r->drawn && (r->rb != (active && cfg.rainbow))) erase(r);   /* moved in or out of rainbow */
-            if ((want || r->off) && (!r->drawn || cfg.jump || rbStale || r->live)) {   /* a jumping cursor is redrawn when its shape moves */
+            if ((want || r->off) && (!r->drawn || cfg.jump || rbStale || r->live || r->own)) {   /* a jumping cursor is redrawn when its shape moves */
                 draw(r, active);
                 if (fbWarn && !r->api) { fbWarn = 0; if (!cfg.quiet) colorWarn(r); }
                 if (cfg.rainbow && active && !r->rb && !warned && !r->api && !cfg.quiet) {
