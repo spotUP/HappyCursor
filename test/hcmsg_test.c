@@ -129,6 +129,18 @@ int main(void)
         CHECK(!hcSgCell(10, 20, 0, 12, HCJ_LEFT, 0, 0, 8, 8, c));
     }
 
+    {   /* live cell frame: cell 10,20 8x8; a hop lifted ours 5 rows to 10,15 - 17,22 */
+        CHECK(hcLiveMode(12, 16, 10, 15, 17, 22, 10, 20, 8, 8, 0, 1) == 1);                  /* ours, above the cell */
+        CHECK(hcLiveMode(12, 21, 10, 15, 17, 22, 10, 20, 8, 8, 0, 1) == (1 | HC_INCELL));     /* ours, in the cell */
+        CHECK(hcLiveMode(12, 25, 10, 15, 17, 22, 10, 20, 8, 8, 0, 1) == (3 | HC_INCELL));     /* the cell ours left: mask */
+        CHECK(hcLiveMode(12, 25, 10, 15, 17, 22, 10, 20, 8, 8, 0, 0) == HC_INCELL);           /* no app cursor: its pixel */
+        CHECK(hcLiveMode(12, 21, 10, 15, 17, 22, 10, 20, 8, 8, 1, 1) == (3 | HC_INCELL));     /* blink off: all mask */
+        CHECK(hcLiveMode(12, 14, 10, 15, 17, 22, 10, 20, 8, 8, 0, 1) == 0);                  /* old rect only: back */
+        CHECK(hcLiveMode(15, 22, 10, 20, 11, 27, 10, 20, 8, 8, 0, 1) == (3 | HC_INCELL));     /* LINE: rest of the cell */
+        CHECK(hcLiveMode(12, 22, 1, 0, 0, 0, 10, 20, 8, 8, 0, 1) == (3 | HC_INCELL));         /* empty rect: mask only */
+        CHECK(hcLiveMode(9, 22, 9, 15, 18, 22, 10, 20, 8, 8, 0, 1) == 1);                    /* squash: wider than the cell */
+    }
+
     printf(bad ? "[ERROR] %d API checks failed\n" : "[OK] API message checks\n", bad);
     return bad != 0;
 }

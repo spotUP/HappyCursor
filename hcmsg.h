@@ -144,6 +144,20 @@ static ULONG hcEncode(ULONG v, int solid, const ULONG *code, const ULONG *from)
     return v;
 }
 
+/* One frame of a live cell, for every cursor mode: a hop, a squash, LINE or UNDERLINE draw a rect x0,y0 - x1,y1
+   (empty when x0 > x1 or y0 > y1) that need not cover the reported cell gx,gy gw x gh. What the pixel px,py gets:
+   1 our cursor, 3 the mask (an app with its own complement cursor, own: the part of the cell ours leaves open; else
+   CygnusEd's white block showed there while ours hopped, owner 2026-12-02), 0 the app's own pixel back. HC_INCELL
+   is added inside the cell: only there the app's own cursor is looked for */
+#define HC_INCELL 8
+static int hcLiveMode(WORD px, WORD py, WORD x0, WORD y0, WORD x1, WORD y1, WORD gx, WORD gy, WORD gw, WORD gh,
+                      int off, int own)
+{
+    int in = px >= gx && px < gx + gw && py >= gy && py < gy + gh ? HC_INCELL : 0;
+    if (px >= x0 && px <= x1 && py >= y0 && py <= y1) return (off ? 3 : 1) | in;
+    return (in && own ? 3 : 0) | in;
+}
+
 /* A rerun writes its settings into the running copy's port. A copy older than GADGETS has a smaller struct Cfg there,
    and writing a newer field went past its port (SW-8d). Since GADGETS the port's ln_Pri holds sizeof(struct Cfg);
    older copies leave it 0 (MEMF_CLEAR), and then only v1.0's fields (up to still, size old) may be written.

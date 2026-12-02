@@ -350,7 +350,8 @@ static void cgxReadArr(__reg("a6") struct Library *b, __reg("a0") APTR dst, __re
    Rows above solidY are a hop's solid rows. The layer is locked so the app cannot draw between a pixel's read and
    its write. Returns the number of pixels changed. enc 1 leaves in liveComp how many pixels of the rectangle lie
    on the app's own complement cursor; enc 2 only counts those and returns the count; enc 3 puts the mask there
-   (the blink's off phase) and takes the cursor off everywhere else */
+   (the blink's off phase) and takes the cursor off everywhere else; enc 4 is one frame of record r (hcLiveMode):
+   the rectangle is the box to sweep, and liveComp counts only the reported cell */
 static LONG liveComp;
 static LONG liveRect(struct Rec *r, WORD x0, WORD y0, WORD x1, WORD y1, int enc, WORD solidY)
 {
@@ -369,11 +370,16 @@ static LONG liveRect(struct Rec *r, WORD x0, WORD y0, WORD x1, WORD y1, int enc,
             for (y = 0; y < th; y++)
                 for (x = 0; x < tw; x++, p += 3) {
                     ULONG v = (ULONG)p[0] << 16 | (ULONG)p[1] << 8 | p[2], t;
-                    if (enc) {
-                        t = hcEncode(v, enc == 3 ? 2 : ty + y < solidY, r->code, r->from);
-                        if (hcSame(t, r->code[1]) || hcSame(t, r->code[3]) || hcSame(t, r->code[5])
-                            || hcSame(t, r->code[6]) || hcSame(t, r->code[7])) liveComp++;
-                        if (enc == 2) continue;
+                    int e = enc, in = 1;
+                    if (enc == 4) {   /* a frame: ours in r's rect, the mask in the rest of the cell, else the app's pixel */
+                        e = hcLiveMode(tx + x, ty + y, r->x0, r->y0, r->x1, r->y1, r->gx, r->gy, r->gw, r->gh, r->off, r->own);
+                        in = e & HC_INCELL; e &= ~HC_INCELL;
+                    }
+                    if (e) {
+                        t = hcEncode(v, e == 3 ? 2 : ty + y < solidY, r->code, r->from);
+                        if (in && (hcSame(t, r->code[1]) || hcSame(t, r->code[3]) || hcSame(t, r->code[5])
+                            || hcSame(t, r->code[6]) || hcSame(t, r->code[7]))) liveComp++;
+                        if (e == 2) continue;
                     }
                     else if (hcSame(v, r->from[0]) || hcSame(v, r->from[2])) continue;   /* plain text: the common case */
                     else hcDecode(v, r->code, r->from, &t);
@@ -392,6 +398,33 @@ static void liveErase(struct Rec *r)
     struct Window *w = r->win;
     liveRect(r, r->x0, w->BorderTop, r->x1, w->Height - w->BorderBottom - 1, 0, 0);
     liveRect(r, w->BorderLeft, r->y0, w->Width - w->BorderRight - 1, r->y1, 0, 0);
+    liveRect(r, r->gx, r->gy, r->gx + r->gw - 1, r->gy + r->gh - 1, 0, 0);   /* the mask in the cell ours left open */
+}
+
+/* draw record r's rect (r->x0..y1) in its cell as one frame, in place: what an old rect ox0..oy1 of the same cell
+   covered and the new one does not goes back to the app's pixels in the same pass. An erase first would uncover
+   the app's own cursor until the redraw (white, every frame of a hop). sweep: the box's whole rows and columns in
+   the window as well, as liveErase (a scroll). liveComp: the app's cursor seen in the cell */
+static LONG liveFrame(struct Rec *r, WORD ox0, WORD oy0, WORD ox1, WORD oy1, int sweep)
+{
+    struct Window *w = r->win;
+    LONG n;
+    WORD x0 = r->gx, y0 = r->gy, x1 = r->gx + r->gw - 1, y1 = r->gy + r->gh - 1;
+    if (r->x0 <= r->x1 && r->y0 <= r->y1) {
+        if (r->x0 < x0) x0 = r->x0;
+        if (r->y0 < y0) y0 = r->y0;
+        if (r->x1 > x1) x1 = r->x1;
+        if (r->y1 > y1) y1 = r->y1;
+    }
+    if (ox0 <= ox1 && oy0 <= oy1) {
+        if (ox0 < x0) x0 = ox0;
+        if (oy0 < y0) y0 = oy0;
+        if (ox1 > x1) x1 = ox1;
+        if (oy1 > y1) y1 = oy1;
+    }
+    if (!sweep) return liveRect(r, x0, y0, x1, y1, 4, r->cy);
+    n = liveRect(r, x0, w->BorderTop, x1, w->Height - w->BorderBottom - 1, 4, r->cy);
+    return n + liveRect(r, w->BorderLeft, y0, w->Width - w->BorderRight - 1, y1, 4, r->cy);   /* last: all of the cell */
 }
 
 static void dropSave(struct Rec *r)
@@ -427,13 +460,15 @@ static int fill(struct Rec *r)
             /* An app with its own cursor has none in the reported cell: the report is stale (the script polls,
                the app's cursor is already further on). Nothing is drawn until that cursor is there or the next
                report comes; drawing it was the other half of the tail */
-            if (liveRect(r, r->x0, r->y0, r->x1, r->y1, 2, r->cy)) r->own = 1;
+            /* the cell, not ours: a hop or LINE leaves part of the app's cursor outside our rect */
+            if (liveRect(r, r->gx, r->gy, r->gx + r->gw - 1, r->gy + r->gh - 1, 2, 0)) r->own = 1;
             else if (r->own) { r->away = 1; r->ax = r->gx; r->ay = r->gy; return 0; }
-            liveRect(r, r->x0, r->y0, r->x1, r->y1, r->off ? 3 : 1, r->cy);
+            liveFrame(r, 1, 0, 0, 0, 0);
             r->appCur = liveComp > 0;
             return 1;
         }
     }
+    if (wd < 1 || ht < 1) return 0;   /* a hop clipped away: only a live cell keeps its mask */
     if (r->save && (r->sw < wd || r->sh < ht || r->sd != dep)) dropSave(r);
     if (!r->save) {
         WORD sw = wd < 32 ? 32 : (wd + 15) & ~15, sh = ht < 32 ? 32 : ht;
@@ -939,21 +974,25 @@ static void draw(struct Rec *r, int active)
     if (y0 < ly0) y0 = ly0;
     if (x1 > lx1) x1 = lx1;
     if (y1 > ly1) y1 = ly1;
-    if (x0 > x1 || y0 > y1) { erase(r); return; }
-    if (r->drawn && r->x0 == x0 && r->y0 == y0 && r->x1 == x1 && r->y1 == y1 && r->pen == pen && r->rb == rb) {
-        /* a live cell is checked every frame: where the app drew in it (its own cursor, text, a scroll) the
-           cursor is put back, and what a scroll carried off is taken away */
-        if (r->live && liveRect(r, x0, y0, x1, y1, r->off ? 3 : 1, r->cy)) {
-            LONG comp = liveComp;
-            liveErase(r);
-            /* The app's own cursor was under ours and has left the cell: ours goes too, until the cell's next
-               report or the app's cursor is back. A script reports a move some frames late (HappyCED.rexx polls);
-               staying drawn meanwhile showed as a tail chasing the app's cursor (owner, rig 32, 2026-12-02) */
-            if (r->appCur && !comp) { r->drawn = 0; r->away = 1; r->ax = r->gx; r->ay = r->gy; }
-            else liveRect(r, x0, y0, x1, y1, r->off ? 3 : 1, r->cy);
-        }
+    /* clipped away whole (a hop above the window's or gadget's top): erased, but a live cell over an app's own
+       cursor keeps its mask, or that cursor would show */
+    if ((x0 > x1 || y0 > y1) && !(r->live && r->own)) { erase(r); return; }
+    if (r->drawn && r->live && r->cy == y && r->pen == pen && r->rb == rb) {
+        /* a live cell in the same cell and colours: every frame is drawn in place, whatever the mode moved (a hop,
+           a squash), and checked: where the app drew (its own cursor, text, a scroll) the cursor is put back, and
+           what a scroll carried off is taken away. A still frame sweeps the window's rows and columns only when the
+           app drew; a moving one every frame, as the erase before it did */
+        WORD ox0 = r->x0, oy0 = r->y0, ox1 = r->x1, oy1 = r->y1;
+        int same = ox0 == x0 && oy0 == y0 && ox1 == x1 && oy1 == y1;
+        r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1;
+        if (liveFrame(r, ox0, oy0, ox1, oy1, !same) && same) liveFrame(r, ox0, oy0, ox1, oy1, 1);
+        /* The app's own cursor was under ours and has left the cell: ours goes too, until the cell's next
+           report or the app's cursor is back. A script reports a move some frames late (HappyCED.rexx polls);
+           staying drawn meanwhile showed as a tail chasing the app's cursor (owner, rig 32, 2026-12-02) */
+        if (r->appCur && !liveComp) { liveErase(r); r->drawn = 0; r->away = 1; r->ax = r->gx; r->ay = r->gy; }
         return;
     }
+    if (r->drawn && r->x0 == x0 && r->y0 == y0 && r->x1 == x1 && r->y1 == y1 && r->pen == pen && r->rb == rb) return;
     if (r->away) {
         if (r->ax == r->gx && r->ay == r->gy && !liveRect(r, x, y, x + r->gw - 1, y + r->gh - 1, 2, 0)) return;
         r->away = 0;
