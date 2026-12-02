@@ -485,7 +485,7 @@ static int intact(struct Rec *r)
     WORD wd = r->x1 - r->x0 + 1, ht = r->y1 - r->y0 + 1;
     LONG i, n = (LONG)((wd + 15) & ~15) * ht;
     UBYTE *now = r->pix + (LONG)r->sw * r->sh;
-    if (r->sd > 8) return 1;
+    if (r->live || r->sd > 8) return 1;   /* a live cell has no saved pixels (pix may be NULL): liveRect checks it */
     rp.Mask = 0xff;
     InitRastPort(&trp); trp.BitMap = r->tmp;
     ReadPixelArray8(&rp, r->x0, r->y0, r->x1, r->y1, now, &trp);
