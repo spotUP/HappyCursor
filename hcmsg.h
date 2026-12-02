@@ -209,6 +209,27 @@ static int hcSwallow(int on, WORD gx, WORD gy, WORD gw, WORD gh, LONG x0, LONG y
    1 when the field ending at byte end fits */
 static int hcCfgFits(LONG pri, LONG old, LONG end) { return end <= (pri > 0 ? pri : old); }
 
+/* EXCLUDE: is name (a task or command name of n characters, n < 0: up to its 0; a path counts by its file part)
+   in the comma-separated list? Letter case and blanks around a list entry do not count */
+#define HCLOW(c) ((c) >= 'A' && (c) <= 'Z' ? (c) + 32 : (c))
+static int hcExcluded(const char *list, const char *name, int n)
+{
+    const char *p, *e, *q, *ne;
+    if (!list || !name) return 0;
+    if (n < 0) for (n = 0; name[n]; n++) ;
+    ne = name + n;
+    for (q = name; q < ne; q++) if (*q == '/' || *q == ':') name = q + 1;
+    if (name == ne) return 0;
+    for (p = list; *p; p = *e ? e + 1 : e) {
+        for (e = p; *e && *e != ','; e++) ;
+        while (*p == ' ') p++;
+        for (q = name; p < e && q < ne && HCLOW(*p) == HCLOW(*q); p++, q++) ;
+        while (p < e && *p == ' ') p++;
+        if (p == e && q == ne) return 1;
+    }
+    return 0;
+}
+
 /* a string gadget's cursor cell from its box l,t,bw x bh (window pixels), the text justification (HCJ_*), the
    pixel width of the visible text (vis), of the text left of the cursor (pre) and of the cursor's character (cw),
    and the font height fh. The cell stays inside the box. 0 when the box is empty */

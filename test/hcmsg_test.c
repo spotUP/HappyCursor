@@ -184,6 +184,12 @@ int main(void)
         CHECK(hcSwallow(1, 44, 62, 8, 8, 44, 62, 51, 62) == 0);    /* another height */
     }
 
+    /* EXCLUDE names: whole name, any case, blanks around an entry, a path by its file part */
+    CHECK(hcExcluded("CED,Shell Process", "ced", -1) && hcExcluded("CED, Shell Process ,x", "Shell Process", -1));
+    CHECK(hcExcluded("ced", "Work:Tools/CED", -1) && hcExcluded("ced", "CEDxx", 3));
+    CHECK(!hcExcluded("CED", "CE", -1) && !hcExcluded("CED", "CEDX", -1) && !hcExcluded("", "CED", -1) && !hcExcluded("CED,", "", -1));
+    CHECK(!hcExcluded("CED", "CED/", -1) && !hcExcluded(",,", "a", -1) && !hcExcluded("Shell", "Shell Process", -1));
+
     printf(bad ? "[ERROR] %d API checks failed\n" : "[OK] API message checks\n", bad);
     return bad != 0;
 }
