@@ -504,7 +504,7 @@ static int fill(struct Rec *r)
         InitRastPort(&trp); trp.BitMap = r->tmp;
         ReadPixelArray8(&srp, 0, 0, wd - 1, ht - 1, r->pix, &trp);
         gx = r->gx - r->bx0;
-        if (r->api && !r->cap && (m = hcAppMask(r->pix + (LONG)(r->gy - r->by0) * st + gx, r->gw, r->gh, st, (UBYTE)bg, (UBYTE)r->fg))) {
+        if (r->api && !r->cap && (m = hcAppMask(r->pix + (LONG)(r->gy - r->by0) * st + gx, r->gw, r->gh, st, (UBYTE)bg, r->fg))) {
             r->own = 1; r->am = m;
             if (r->owner != &sgOwner) {
                 /* an app's own complement cursor (CygnusEd): from here its cursor fills are swallowed (newRectFill),

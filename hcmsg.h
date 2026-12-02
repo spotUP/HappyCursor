@@ -171,9 +171,12 @@ static int hcClip(LONG x0, LONG y0, LONG x1, LONG y1, WORD bx0, WORD by0, WORD b
    in the background pen and each one flipped back is background or text. Returns that mask, 0 when the cell shows no
    such cursor. The commonest pen is the flipped background: a flipped text pen fits as well, swapping the two.
    Without it the planar path saved and put back CygnusEd's white block, which showed in the cell while ours hopped
-   or blinked off (owner, AGA rig 32, 2026-12-02). shortcut: a cell all in one other pen (a block glyph) reads as a
+   or blinked off (owner, AGA rig 32, 2026-12-02). fg < 0: the text pen is not known, and the second pen is not
+   checked. A script's report names no pens, and the window's FgPen is the app's last draw pen: CygnusEd leaves -1
+   there, so a cell with a glyph never matched pen 1, its cursor was not swallowed, ours came only with the polled
+   report frames later and its flips stayed in the text (AGA rig 32, 2026-12-02). shortcut: a cell all in one other pen (a block glyph) reads as a
    cursor too; upgrade: take the mask from the app's RectFill call */
-static UBYTE hcAppMask(const UBYTE *p, WORD w, WORD h, WORD stride, UBYTE bg, UBYTE fg)
+static UBYTE hcAppMask(const UBYTE *p, WORD w, WORD h, WORD stride, UBYTE bg, WORD fg)
 {
     UBYTE a = p[0], b = p[0], m;
     LONG na = 0, nb = 0;
@@ -187,7 +190,7 @@ static UBYTE hcAppMask(const UBYTE *p, WORD w, WORD h, WORD stride, UBYTE bg, UB
             else return 0;   /* a third pen: not one flip of background and text */
         }
     m = (UBYTE)((nb > na ? b : a) ^ bg);
-    if (nb && (UBYTE)((nb > na ? a : b) ^ m) != fg) return 0;
+    if (nb && fg >= 0 && (UBYTE)((nb > na ? a : b) ^ m) != fg) return 0;
     return m;
 }
 
