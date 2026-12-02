@@ -71,6 +71,7 @@ struct Cfg {
     WORD gadgets;             /* GADGETS=ON: our cursor in the active Intuition string gadget */
 };
 struct HappyPort { struct MsgPort mp; struct Cfg cfg; };
+#define CFGEND(f) ((LONG)((char *)&((struct Cfg *)0)->f - (char *)0) + (LONG)sizeof(((struct Cfg *)0)->f))   /* byte after field f */
 
 struct Rec {
     struct Unit *unit;
@@ -156,6 +157,7 @@ static WORD ms2t(LONG *ms);
 static UBYTE quiet;                 /* QUIET: this CLI run prints nothing */
 static void say(const char *s);
 static int hasQuiet(UBYTE *s);
+static int hcCfgFits(LONG pri, LONG old, LONG end);
 
 LONG entry(void)
 {
@@ -179,6 +181,7 @@ LONG entry(void)
                                      "JUMP/S,NOJUMP/S,HEIGHT/K/N,HOP/K/N,LEAD/K/N,BARS/K,TYPING/K,PEN/K/N,QUIET/S,GADGETS/K", a, NULL);
         struct Cfg c = { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1, 0, -1 };   /* 0 / -2 / -1 / 0x7fff: not given */
         struct HappyPort *bp;
+        UBYTE old = 0;   /* GADGETS given to a running copy that predates it */
         quiet = rd ? a[18] != 0 : hasQuiet((UBYTE *)GetArgStr());   /* a bad line still honours QUIET */
         if (!rd) { if (!quiet) { PrintFault(IoErr(), "HappyCursor"); PutStr(usage); } CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
         if (a[0]) c.on = c.off = ms2t((LONG *)a[0]);
@@ -239,11 +242,15 @@ LONG entry(void)
             if (c.lead != 0x7fff) t->lead = c.lead;
             if (c.bars >= 0) t->bars = c.bars;
             if (c.still >= 0) t->still = c.still;
-            t->quiet = (WORD)quiet;   /* each run says whether the running copy may warn */
-            if (c.gadgets >= 0) t->gadgets = c.gadgets;
+            /* fields after still only where the running copy's port has them (SW-8d, hcCfgFits) */
+#define FITS(f) hcCfgFits(bp ? bp->mp.mp_Node.ln_Pri : (LONG)sizeof(*t), CFGEND(still), CFGEND(f))
+            if (FITS(quiet)) t->quiet = (WORD)quiet;   /* each run says whether the running copy may warn */
+            if (c.gadgets >= 0) { if (FITS(gadgets)) t->gadgets = c.gadgets; else old = 1; }
+#undef FITS
         }
         Permit();
-        if (bp) say(a[9] ? "HappyCursor: stopping\n" : "HappyCursor: running copy updated\n");
+        if (old) { say("HappyCursor: the running copy is older and has no GADGETS; QUIT it and run again\n"); rc = RETURN_WARN; }
+        else if (bp) say(a[9] ? "HappyCursor: stopping\n" : "HappyCursor: running copy updated\n");
         else if (a[9]) { say("HappyCursor: not running\n"); rc = RETURN_WARN; }
         else if (!romConsole()) {
             say("HappyCursor: needs the stock ROM console.device; UP-Term console is active, use its own cursor settings.\n");
@@ -1246,6 +1253,7 @@ static void run(void)
     InitSemaphore(&sem);
     bp->mp.mp_Node.ln_Name = PORTNAME;
     bp->mp.mp_Node.ln_Type = NT_MSGPORT;
+    bp->mp.mp_Node.ln_Pri = (BYTE)sizeof(struct Cfg);   /* a rerun writes only the fields we have (hcCfgFits) */
     bp->mp.mp_Flags = PA_IGNORE;
     bp->mp.mp_SigTask = FindTask(NULL);
     bp->mp.mp_MsgList.lh_Head = (struct Node *)&bp->mp.mp_MsgList.lh_Tail;

@@ -144,6 +144,12 @@ static ULONG hcEncode(ULONG v, int solid, const ULONG *code, const ULONG *from)
     return v;
 }
 
+/* A rerun writes its settings into the running copy's port. A copy older than GADGETS has a smaller struct Cfg there,
+   and writing a newer field went past its port (SW-8d). Since GADGETS the port's ln_Pri holds sizeof(struct Cfg);
+   older copies leave it 0 (MEMF_CLEAR), and then only v1.0's fields (up to still, size old) may be written.
+   1 when the field ending at byte end fits */
+static int hcCfgFits(LONG pri, LONG old, LONG end) { return end <= (pri > 0 ? pri : old); }
+
 /* a string gadget's cursor cell from its box l,t,bw x bh (window pixels), the text justification (HCJ_*), the
    pixel width of the visible text (vis), of the text left of the cursor (pre) and of the cursor's character (cw),
    and the font height fh. The cell stays inside the box. 0 when the box is empty */

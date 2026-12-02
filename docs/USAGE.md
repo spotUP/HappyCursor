@@ -67,7 +67,7 @@ Which colour is used depends on the screen:
 ### Return codes and messages
 
 - 0 (OK): started, or running copy updated.
-- 5 (WARN): `QUIT` found no running copy (`HappyCursor: not running`), or UP-Term's console is active (`needs the stock ROM console.device`).
+- 5 (WARN): `QUIT` found no running copy (`HappyCursor: not running`), or UP-Term's console is active (`needs the stock ROM console.device`), or `GADGETS` went to a running copy older than that option (`the running copy is older`): QUIT it and run again.
 - 10 (ERROR): bad PEN, COLOR, STYLE, BARS, TYPING or GADGETS; the usage text is printed and nothing is changed.
 - 20 (FAIL): the arguments cannot be read (usage text printed), or the background process cannot start.
 

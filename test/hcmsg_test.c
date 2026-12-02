@@ -115,6 +115,9 @@ int main(void)
         }
         CHECK(!hcCodes(0x7aa2f7 ^ 0x08, 0xa9b1d6, 0x7aa2f7, code, from)); /* cursor too near the background: saved pixels */
     }
+    /* SW-8d: a running copy's Cfg size from its port's ln_Pri; 0 = older copy with v1.0's 30 bytes */
+    CHECK(hcCfgFits(0, 30, 30) && !hcCfgFits(0, 30, 32) && !hcCfgFits(0, 30, 34));
+    CHECK(hcCfgFits(34, 30, 34) && hcCfgFits(34, 30, 32) && !hcCfgFits(32, 30, 34));
     {   /* string gadget cells: box 10,20 100x12, font 8 high */
         WORD c[4];
         CHECK(hcSgCell(10, 20, 100, 12, HCJ_LEFT, 40, 16, 8, 8, c) && c[0] == 26 && c[1] == 22 && c[2] == 8 && c[3] == 8);
