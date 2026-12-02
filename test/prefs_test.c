@@ -199,6 +199,10 @@ int main(void)
         printf("[INFO] %d presets in %d families\n", count, HCP_NFAMILY);
     }
 
+    /* COLOR as HappyCursor takes it: #, $ or 0x is a colour, a bare number a pen */
+    CHECK(hcHexColor("0xFF8000") == 0xFF8000 && hcHexColor("0Xff8000") == 0xFF8000 && hcHexColor("#00ff00") == 0xFF00 && hcHexColor("$000001") == 1 && hcHexColor("FF8000") == 0xFF8000, "hex colour");
+    CHECK(hcHexColor("0x12345") < 0 && hcHexColor("0x1234567") < 0 && hcHexColor("#12345G") < 0 && hcHexColor("") < 0, "bad hex colour taken");
+    { const char *a = "0x112233", *b = "0", *c = "12"; CHECK(hcHexSkip(a) == a + 2 && hcHexSkip(b) == b && hcHexSkip(c) == c, "hex prefix"); }
     printf(bad ? "[ERROR] %d prefs or gradient cases wrong\n" : "[OK] prefs line round trip, gradient table\n", bad);
     return bad != 0;
 }

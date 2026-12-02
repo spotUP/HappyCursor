@@ -1,7 +1,7 @@
 /* HappyCursorPrefs: MUI editor for ENV:HappyCursor.prefs, built from the up-mcc classes (opened by name).
  * The prefs are one ReadArgs line of the HappyCursor CLI words (hcprefs.h writes it, HC_TEMPLATE reads it).
- * Use writes ENV:, Save writes ENV: and ENVARC:; both then run "HappyCursor" (no words) when a copy is running,
- * which reads the new prefs and sends them to the running copy. Every size comes from MUI and the font: no pixel numbers. */
+ * Use writes ENV:, Save writes ENV: and ENVARC:; both then run "HappyCursor <the line>" when a copy is running
+ * (a rerun does not read the prefs file). Every size comes from MUI and the font: no pixel numbers. */
 #include <string.h>
 
 #include <clib/alib_protos.h>
@@ -47,18 +47,6 @@ static char rowText[24], exText[HC_EXCLMAX];
 static ULONG get1(Object *o, ULONG tag) { ULONG v = 0; GetAttr(tag, o, &v); return v; }
 
 /* ---- prefs line in and out ---- */
-static LONG hexColor(const char *s)
-{
-    LONG v = 0, n = 0;
-    if (*s == '#' || *s == '$') s++;
-    for (; *s; s++, n++) {
-        char d = *s | 32;
-        if (d >= '0' && d <= '9') d -= '0'; else if (d >= 'a' && d <= 'f') d -= 'a' - 10; else return -1;
-        v = (v << 4) | d;
-    }
-    return n == 6 ? v : -1;
-}
-
 /* reads a prefs line (n characters, room for two more) into P, on top of what P holds: only the words in the line
    change P. The prefs file and the presets both come in here. Returns 0 when ReadArgs refuses the line,
    else 1, plus 2 when the line has GRADIENT. */
@@ -77,7 +65,7 @@ static LONG readLine(char *line, LONG n)
         if (a[2]) P.off = *(LONG *)a[2];
         if ((s = (const char *)a[3]) != NULL) {
             if ((*s | 32) == 'n') P.pen = P.rgb = -1;
-            else if (*s == '#' || *s == '$') P.rgb = hexColor(s);
+            else if (hcHexSkip(s) != s) P.rgb = hcHexColor(s);
             else { LONG v; P.pen = StrToLong((STRPTR)s, &v) > 0 && v >= 0 && v <= 255 ? v : -1; }
         }
         if (a[4]) { s = (const char *)a[4]; P.style = (*s | 32) == 'l' ? HCP_LINE : (*s | 32) == 'u' ? HCP_UNDERLINE : HCP_BLOCK; }
@@ -124,7 +112,7 @@ static void collect(void)
     P.pen = -1;
     if (s && *s) { LONG v; if (StrToLong((STRPTR)s, &v) > 0 && v >= 0 && v <= 255) P.pen = v; }
     s = (const char *)get1(oColor, MUIA_String_Contents);
-    P.rgb = s && *s ? hexColor(s) : -1;
+    P.rgb = s && *s ? hcHexColor(s) : -1;
     P.rainbow = get1(oRainbow, MUIA_Selected) != 0;
     P.speed = (LONG)get1(oSpeed, MUIA_Numeric_Value);
     P.bars = (LONG)get1(oBars, UPA_Cycle_Active);
@@ -152,9 +140,14 @@ static void store(ULONG save)
     Forbid();
     port = FindPort((STRPTR)HC_PORTNAME);
     Permit();
-    if (port) {   /* a plain run reads the prefs and updates the running copy */
+    if (port) {   /* a rerun does not read the prefs file: the line goes as its arguments */
+        static char cmd[12 + HCP_LINEMAX];
         BPTR nil = Open((STRPTR) "NIL:", MODE_NEWFILE);
-        SystemTags((STRPTR) "HappyCursor", SYS_Input, (ULONG)nil, SYS_Output, 0UL, TAG_DONE);
+        if (nil) {
+            strcpy(cmd, "HappyCursor "), strcat(cmd, line);
+            SystemTags((STRPTR)cmd, SYS_Input, (ULONG)nil, SYS_Output, 0UL, TAG_DONE);
+            Close(nil);   /* a synchronous System() leaves its handles open */
+        }
     }
 }
 

@@ -66,6 +66,24 @@ static int hcExAdd(char *l, const char *name)
     return 1;
 }
 
+/* past the '#', '$' or 0x of a colour (as HappyCursor's COLOR); s itself: no prefix, a pen number */
+static const char *hcHexSkip(const char *s)
+{
+    return *s == '#' || *s == '$' ? s + 1 : s[0] == '0' && (s[1] | 32) == 'x' ? s + 2 : s;
+}
+
+/* RRGGBB with or without that prefix; -1: not six hex characters */
+static LONG hcHexColor(const char *s)
+{
+    LONG v = 0, n = 0;
+    for (s = hcHexSkip(s); *s; s++, n++) {
+        char d = *s | 32;
+        if (d >= '0' && d <= '9') d -= '0'; else if (d >= 'a' && d <= 'f') d -= 'a' - 10; else return -1;
+        v = (v << 4) | d;
+    }
+    return n == 6 ? v : -1;
+}
+
 static char *hcNum(char *o, LONG v)
 {
     char t[12];
