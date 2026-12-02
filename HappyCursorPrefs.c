@@ -2,6 +2,7 @@
  * The prefs are one ReadArgs line of the HappyCursor CLI words (hcprefs.h writes it, HC_TEMPLATE reads it).
  * Use writes ENV:, Save writes ENV: and ENVARC:; both then run "HappyCursor <the line>" when a copy is running
  * (a rerun does not read the prefs file). Every size comes from MUI and the font: no pixel numbers. */
+#include <stdarg.h>
 #include <string.h>
 
 #include <clib/alib_protos.h>
@@ -369,11 +370,14 @@ static Object *card(const char *title, Object *body)
 static Object *form(Object *first, ...)
 {
     struct TagItem t[24];
-    Object **o = &first;
+    Object *o;
+    va_list ap; /* never walk from &first: in an inlined copy that is a local, and the children came out as stack garbage */
     int n = 0;
     t[n].ti_Tag = MUIA_Group_Columns, t[n++].ti_Data = 2;
     t[n].ti_Tag = MUIA_FillArea, t[n++].ti_Data = FALSE;
-    for (; *o && n < 23; o++) t[n].ti_Tag = MUIA_Group_Child, t[n++].ti_Data = (ULONG)*o;
+    va_start(ap, first);
+    for (o = first; o && n < 23; o = va_arg(ap, Object *)) t[n].ti_Tag = MUIA_Group_Child, t[n++].ti_Data = (ULONG)o;
+    va_end(ap);
     t[n].ti_Tag = TAG_DONE;
     return MUI_NewObjectA((char *)MUIC_Group, t);
 }
