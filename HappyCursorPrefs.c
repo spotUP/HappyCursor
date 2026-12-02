@@ -512,7 +512,10 @@ int main(void)
 {
     ULONG sigs = 0, id;
     int rc = RETURN_FAIL;
-    if (!(MUIMasterBase = OpenLibrary((STRPTR)MUIMASTER_NAME, 19))) return RETURN_FAIL;
+    if (!(MUIMasterBase = OpenLibrary((STRPTR)MUIMASTER_NAME, 19))) {
+        PutStr((STRPTR) "HappyCursorPrefs: needs muimaster.library 19 or newer\n");
+        return RETURN_FAIL;
+    }
     rowHook.h_Entry = (__typeof__(rowHook.h_Entry))(void (*)(void))HookEntry;
     rowHook.h_SubEntry = (__typeof__(rowHook.h_SubEntry))(void (*)(void))rowFn;
     exHook.h_Entry = rowHook.h_Entry;
@@ -535,7 +538,7 @@ int main(void)
             if (sigs && (sigs = Wait(sigs | SIGBREAKF_CTRL_C)) & SIGBREAKF_CTRL_C) break;
         }
         MUI_DisposeObject(oApp);
-    }
+    } else PutStr((STRPTR) "HappyCursorPrefs: MUI cannot create the window (a class is missing or memory is low)\n");
     CloseLibrary(MUIMasterBase);
     return rc;
 }
