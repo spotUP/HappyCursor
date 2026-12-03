@@ -10,6 +10,8 @@
 #include <dos/dostags.h>
 #include <dos/rdargs.h>
 #include <dos/var.h>
+#include <exec/memory.h>
+#include <exec/tasks.h>
 #include <exec/types.h>
 #include <libraries/mui.h>
 #include <proto/dos.h>
@@ -505,7 +507,7 @@ static Object *build(void)
     return oApp;
 }
 
-int main(void)
+static int prefsMain(void)
 {
     ULONG sigs = 0, id;
     int rc = RETURN_FAIL;
@@ -538,4 +540,42 @@ int main(void)
     } else PutStr((STRPTR) "HappyCursorPrefs: MUI cannot create the window (a class is missing or memory is low)\n");
     CloseLibrary(MUIMasterBase);
     return rc;
+}
+
+/* MUI wants 32000+ bytes of stack and a Shell gives 16384: run prefsMain on a stack of HC_STACK bytes when the process
+ * stack is smaller. Both StackSwap calls sit in one asm block so no compiler code runs on the wrong stack (the same
+ * technique as up-mcc demo/updemo.c). No memory: run on the stack we have. */
+#define HC_STACK 40000UL
+static struct StackSwapStruct swap;
+static int swapRc;
+
+static void runBody(void) { swapRc = prefsMain(); }
+
+static void __attribute__((noinline)) runSwapped(void)
+{
+    __asm__ volatile("move.l %0,%%a0\n\t"
+                     "move.l %1,%%a6\n\t"
+                     "jsr -732(%%a6)\n\t"
+                     "move.l %2,%%a1\n\t"
+                     "jsr (%%a1)\n\t"
+                     "move.l %0,%%a0\n\t"
+                     "move.l %1,%%a6\n\t"
+                     "jsr -732(%%a6)\n\t"
+                     :
+                     : "i"(&swap), "m"(SysBase), "i"(runBody)
+                     : "d0", "d1", "a0", "a1", "a6", "cc", "memory");
+}
+
+int main(void)
+{
+    struct Task *me = FindTask(NULL);
+    UBYTE *mem;
+    if ((ULONG)me->tc_SPUpper - (ULONG)me->tc_SPLower >= HC_STACK) return prefsMain();
+    if (!(mem = (UBYTE *)AllocMem(HC_STACK, MEMF_PUBLIC | MEMF_CLEAR))) return prefsMain();
+    swap.stk_Lower = mem;
+    swap.stk_Upper = (ULONG)(mem + HC_STACK);
+    swap.stk_Pointer = (APTR)(mem + HC_STACK);
+    runSwapped();
+    FreeMem(mem, HC_STACK);
+    return swapRc;
 }
