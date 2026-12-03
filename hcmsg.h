@@ -194,10 +194,14 @@ static UBYTE hcAppMask(const UBYTE *p, WORD w, WORD h, WORD stride, UBYTE bg, WO
     return m;
 }
 
-/* The background pen of the w x h pixels our cursor covers: the reported bg, unless one other pen fills more than
-   half of them (a marked block, inverse text, a coloured line). fill() took every pixel not in bg for text and drew
-   it in bg, so on such a cell the cursor was a plain bg block: glyph lost, no cursor pen (AGA rig 32, 2026-12-02).
-   One vote pass and one count pass, no table: fill() also runs on an app's stack (newRectFill) */
+/* The background pen of the w x h pixels our cursor covers: the reported bg while any pixel has it. Only a cell with
+   none (a marked block, a coloured line, an app's flips left in the text) is read from its pixels: the pen that fills
+   more than half of them. fill() took every pixel not in bg for text and drew it in bg, so on such a cell the cursor
+   was a plain bg block: glyph lost, no cursor pen (AGA rig 32, 2026-12-02). Voting on every cell took the glyph pen
+   of a dense glyph ("#", "M": 34 of 64 pixels) for the background and the Shell cursor lost the glyph (rig 32,
+   2026-12-03). shortcut: a dense glyph on a cell without the reported pen is drawn colour-swapped, shape kept;
+   upgrade: the app reports its pens. One vote pass and one count pass, no table: fill() also runs on an app's stack
+   (newRectFill) */
 static UBYTE hcCellBg(const UBYTE *p, WORD w, WORD h, WORD stride, UBYTE bg)
 {
     UBYTE c = bg;
@@ -206,9 +210,9 @@ static UBYTE hcCellBg(const UBYTE *p, WORD w, WORD h, WORD stride, UBYTE bg)
     for (y = 0; y < h; y++)
         for (x = 0; x < w; x++) {
             UBYTE v = p[(LONG)y * stride + x];
+            if (v == bg) return bg;
             if (!n) { c = v; n = 1; } else n += v == c ? 1 : -1;
         }
-    if (c == bg) return bg;
     for (n = 0, y = 0; y < h; y++)
         for (x = 0; x < w; x++) n += p[(LONG)y * stride + x] == c;
     return n * 2 > (LONG)w * h ? c : bg;

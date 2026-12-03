@@ -618,7 +618,10 @@ static int fill(struct Rec *r)
         y = r->y0 - r->by0 + (solid > 0 ? solid : 0);
         if (r->x0 <= r->x1 && y <= r->y1 - r->by0) {
             v = hcCellBg(r->pix + (LONG)y * st + r->x0 - r->bx0, r->x1 - r->x0 + 1, r->y1 - r->by0 - y + 1, st, (UBYTE)bg);
-            if (v != bg) { txt = r->pen == v ? bg : v; bg = v; }
+            /* only where our pen shows on it: on inverse text the Shell's cursor pen has the cell's colour (often
+               under another pen number), and the reported pen then gives the visible block, as before hcCellBg.
+               The rainbow pen's colour is the copper's, not the ColorMap's: any other pen number will do */
+            if (v != bg && v != r->pen && (r->rb || penRgb(w->WScreen->ViewPort.ColorMap, v) != penRgb(w->WScreen->ViewPort.ColorMap, r->pen))) txt = bg = v;
         }
         for (y = 0; y < ht; y++)
             for (x = 0, p = r->pix + (LONG)y * st; x < wd; x++, p++) {

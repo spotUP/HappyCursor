@@ -181,12 +181,28 @@ int main(void)
         static const UBYTE inv[2 * 16] = { 1, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,  1, 0, 1, 1 };    /* inverse video */
         static const UBYTE half[2 * 16] = { 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  1, 1, 0, 0 };
         static const UBYTE many[2 * 16] = { 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  2, 3, 4, 5 };
+        /* the Shell's 8x8 cells (rig 32, 2026-12-03): "#" and "M" are 34 of 64 pixels in the text pen */
+        UBYTE dense[8 * 16], invsp[8 * 16], inva[8 * 16], block[8 * 16], swap[8 * 16];
+        int i;
+        for (i = 0; i < 8 * 16; i++) {
+            int in = i % 16 < 8, k = i / 16 * 8 + i % 16;
+            dense[i] = in && k < 34;            /* 34 text pixels on pen 0 */
+            invsp[i] = 1;                       /* ESC[7m space: all in the text pen */
+            inva[i] = !(in && k < 30);          /* ESC[7m "A": 30 glyph pixels in pen 0 */
+            block[i] = in && k < 30 ? 9 : 8;    /* a marked block, pens 8 and 9, none in pen 0 */
+            swap[i] = in && k < 34 ? 9 : 8;     /* the same with a dense glyph */
+        }
         CHECK(hcCellBg(plain, 4, 2, 16, 0) == 0);   /* text on the reported background: as before */
         CHECK(hcCellBg(mark, 4, 2, 16, 0) == 8);    /* a marked block: its pen is the background */
         CHECK(hcCellBg(mark, 8, 1, 16, 0) == 8);
-        CHECK(hcCellBg(inv, 4, 2, 16, 0) == 1);     /* inverse text: the text pen is the background */
+        CHECK(hcCellBg(inv, 4, 2, 16, 0) == 0);     /* inverse text with a glyph: the reported pen is there, old rule */
         CHECK(hcCellBg(half, 4, 2, 16, 0) == 0);    /* a dense glyph, half the cell: still the reported pen */
         CHECK(hcCellBg(many, 4, 2, 16, 0) == 0);    /* no pen has the majority: the reported pen */
+        CHECK(hcCellBg(dense, 8, 8, 16, 0) == 0);   /* dense glyph on pen 0 was a one-colour solid block: the vote took the glyph pen */
+        CHECK(hcCellBg(inva, 8, 8, 16, 0) == 0);    /* inverse "A" was a solid block */
+        CHECK(hcCellBg(invsp, 8, 8, 16, 0) == 1);   /* inverse space has only the text pen: fill() keeps the reported pen when the cursor has that colour */
+        CHECK(hcCellBg(block, 8, 8, 16, 0) == 8);   /* no pixel in the reported pen: the cell's own, glyph kept in two pens */
+        CHECK(hcCellBg(swap, 8, 8, 16, 0) == 9);    /* known limit: dense glyph there is colour-swapped, still two pens */
         CHECK(hcCellBg(mark, 4, 2, 16, 8) == 8);
     }
 
