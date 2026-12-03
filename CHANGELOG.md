@@ -19,6 +19,10 @@
 - Docs: README, USAGE and HOW-IT-WORKS list which programs get the cursor and the limits (RAINBOW on chipset screens only, hop clipped in short string gadget boxes, CygnusEd ghost on chipset screens); GoldED is not checked on a rig.
 - `make test` also runs the host test of the API checks and ARexx parser.
 - RAINBOW on a screen with no free pen: the colour no longer spills onto pixels left of the cursor (the copper wait now rounds up to its 4-pixel grid).
+- HappyCursorPrefs: colour swatches show the copper colours on planar screens, the Gradient page lists the named gradients in a dropdown, and the window fits its pages with the tabs seated on them.
+- RAINBOW on interlaced screens: the copper colour starts on the cursor's own row and pixel (copper waits use screen rows, colour lead is 4 low resolution pixels).
+- Fast typing in an editor that runs at HappyCursor's own priority (CygnusEd): the cursor no longer drops out for single frames while keys come in.
+- Cursor on a cell whose background is not pen 0 (a marked block in CygnusEd): drawn on the cell's own background, no longer as a solid block in pen 0.
 
 ## v1.0 - 2026-11-27
 
