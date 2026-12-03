@@ -1126,7 +1126,7 @@ static void rbCopper(WORD y0, WORD y1)
        scroll step: sem is free while the display is remade */
     if (rbOpen) ReleaseSemaphore(&sem);
     RethinkDisplay();
-    if (rbOpen) ObtainSemaphore(&sem);
+    if (rbOpen) while (!AttemptSemaphore(&sem)) WaitTOF();   /* never queued for sem: see run() */
     if (old) { FreeCopList(old->FirstCopList); FreeMem(old, sizeof(*old)); }
 }
 
@@ -1669,7 +1669,13 @@ static void run(void)
         WaitTOF();
         d = (WORD)(GfxBase->VBCounter - vb); vb += d;
         if (d < 1) d = 1; else if (d > 10) d = 10;
-        ObtainSemaphore(&sem);
+        /* The main task never queues for sem. exec hands a released semaphore to its first waiter at once, and an
+           app at our own priority (CygnusEd started from a priority 1 shell) runs on, not preempted: we owned sem
+           asleep, the app's next cursor "on" found it taken (newRectFill) and the cell stayed empty until we ran,
+           up to a frame later, with the beam crossing it (event log with beam lines, AGA rig 32, 2026-12-03: 2
+           such misses in 5 bursts of 40 keys). Taken only when free, sem is never owned by a task that does not
+           run; a patch holds it for a few raster lines, so the retry a frame later costs one hop step at most */
+        while (!AttemptSemaphore(&sem)) WaitTOF();
         Forbid(); cfg = bp->cfg; Permit();   /* a second run may have changed it */
         if (cfg.lead != lead || cfg.ggen != ggen) {   /* a new LEAD or GRADIENT only reaches the copper list through draw(): redraw now */
             lead = cfg.lead;
