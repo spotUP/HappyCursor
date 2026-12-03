@@ -41,7 +41,6 @@ struct Library *MUIMasterBase;
 static const char *const styleNames[] = { "Block", "Line", "Underline", NULL };
 static const char *const barsNames[] = { "Scroll", "Jump", NULL };
 static const char *const typingNames[] = { "Jump", "Still", NULL };
-static const char *const gradNames[] = { "Built-in Rainbow", "Custom Gradient", NULL };
 static const char *const tabNames[] = { "Presets", "Cursor", "Effects", "Gradient", "Programs", NULL };
 /* the built-in rainbow as stops, the start point of a custom gradient */
 static const ULONG rainbowStops[] = { 0xFF0000, (17UL << 24) | 0xFFFF00, (33UL << 24) | 0x00FF00, (50UL << 24) | 0x00FFFF,
@@ -58,6 +57,7 @@ static struct HcPrefs P;
 static Object *oStyle, *oWidth, *oOn, *oOff, *oPen, *oColor, *oRainbow, *oSpeed, *oBars, *oLead, *oJump, *oHeight, *oHop,
     *oTyping, *oQuiet, *oGadgets, *oApi, *oExList, *oExName, *oMode, *oList, *oAdjust, *oPos, *oSwatch[NSWATCH], *oPreset[HCP_NFAMILY], *oApp, *oWin, *oPages, *oScroll;
 static const char *presetNames[HCP_NFAMILY][HCP_PRESETMAX + 1];
+static const char *gradNames[HCP_PRESETMAX + 1];   /* the named gradients of hcpresets.h, then Custom Gradient */
 static struct Hook rowHook, exHook;
 static char rowText[24], exText[HC_EXCLMAX];
 
@@ -441,9 +441,22 @@ static void editStop(ULONG id)
         P.grad[i] = ((ULONG)pos << 24) | (P.grad[i] & 0xFFFFFF);
         i = resort(i);
     }
-    SetAttrs(oMode, MUIA_NoNotify, TRUE, UPA_Cycle_Active, 1UL, TAG_DONE);
+    SetAttrs(oMode, MUIA_NoNotify, TRUE, UPA_Cycle_Active, (ULONG)hcGradCount(), TAG_DONE);   /* edited stops are a Custom Gradient */
     showGradient(i);
     showStop(i);
+}
+
+/* the Gradient page dropdown: a named gradient loads its stops into the editor and the swatches (Built-in Rainbow
+   shows the rainbow's stops and is written as GRADIENT=NONE, see store). Custom Gradient keeps the stops shown. */
+static void pickGradient(LONG m)
+{
+    static ULONG st[GRADMAX];
+    WORD n;
+    if (m < 0 || m >= hcGradCount() || (n = hcGradStops((WORD)m, st)) < 0) return;
+    memcpy(P.grad, st, sizeof(st));
+    P.ngrad = n;
+    showGradient(0);
+    showStop(0);
 }
 
 /* ---- presets ---- */
@@ -497,7 +510,7 @@ static void applyPreset(LONG f, LONG i)
         memcpy(P.excl, keep.excl, sizeof(P.excl));
     }
     if (!(r = readLine(line, n))) return;
-    if (f == 0 || (r & 2)) SetAttrs(oMode, MUIA_NoNotify, TRUE, UPA_Cycle_Active, (ULONG)(P.ngrad > 0), TAG_DONE);
+    if (f == 0 || (r & 2)) SetAttrs(oMode, MUIA_NoNotify, TRUE, UPA_Cycle_Active, (ULONG)hcGradFind(P.grad, P.ngrad), TAG_DONE);
     showPrefs();
     showGradient(0);
     showStop(0);
@@ -585,6 +598,8 @@ static Object *build(void)
         MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Rectangle, TAG_DONE),
         TAG_DONE);
 
+    for (i = 0; i < hcGradCount(); i++) gradNames[i] = hcGradients[i + 1].name;
+    gradNames[i] = HCG_CUSTOM, gradNames[i + 1] = NULL;
     st[n].ti_Tag = MUIA_Group_Horiz, st[n++].ti_Data = TRUE;
     st[n].ti_Tag = MUIA_Group_Spacing, st[n++].ti_Data = SWGAP;
     st[n].ti_Tag = MUIA_UserData, st[n++].ti_Data = UPV_Panel_KeepSpacing;   /* else the panel spreads the swatches a gap apart */
@@ -597,7 +612,7 @@ static Object *build(void)
                                 (ULONG)(bDown = button("Move Down")), TAG_DONE);
     grad = MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
         MUIA_Group_Child, (ULONG)topCard("Rainbow Colours", MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
-            MUIA_Group_Child, (ULONG)(oMode = cycle(gradNames, P.ngrad > 0)), MUIA_Group_Child, (ULONG)row, TAG_DONE)),
+            MUIA_Group_Child, (ULONG)(oMode = cycle(gradNames, hcGradFind(P.grad, P.ngrad))), MUIA_Group_Child, (ULONG)row, TAG_DONE)),
         MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_FillArea, FALSE, MUIA_VertWeight, 0UL,
             MUIA_Group_Child, (ULONG)card("Stops", MUI_NewObject((char *)MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_FillArea, FALSE,
                 MUIA_Group_Child, (ULONG)listGroup, MUIA_Group_Child, (ULONG)stopButtons, TAG_DONE)),
@@ -706,6 +721,7 @@ static int prefsMain(void)
             if (id == ID_SAVE || id == ID_USE) { store(id == ID_SAVE); break; }
             if (id == ID_STOP) showStop((LONG)get1(oList, UPA_List_Active));
             else if (id >= ID_COLOR && id <= ID_DOWN) editStop(id);
+            else if (id == ID_MODE) pickGradient((LONG)get1(oMode, UPA_Cycle_Active));
             else if (id == ID_EXADD || id == ID_EXREMOVE) editExclude(id);
             else if (id >= ID_PRESET && id < ID_PRESET + HCP_NFAMILY) applyPreset((LONG)(id - ID_PRESET), (LONG)get1(oPreset[id - ID_PRESET], UPA_Cycle_Active));
             swPoll();

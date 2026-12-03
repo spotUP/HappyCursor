@@ -2,7 +2,9 @@
  * line (the HappyCursor CLI words, HC_TEMPLATE), read by the same ReadArgs path as ENV:HappyCursor.prefs.
  * Family 0, the Quick Preset, is a whole look: it starts from the defaults. The other families change only their
  * own words on top of what the window shows. Entry 0 of every family ("Keep Current") changes nothing.
- * The slider ranges of the editor live here too, so the host test can check every preset fits its gadgets. */
+ * The slider ranges of the editor live here too, so the host test can check every preset fits its gadgets.
+ * The Gradient page lists the Rainbow Colours family by name (hcGradCount, hcGradStops, hcGradFind): needs grad.h
+ * and string.h first. */
 #ifndef HCPRESETS_H
 #define HCPRESETS_H
 
@@ -108,6 +110,26 @@ static const struct HcPreset hcGradients[] = {
     { "Amber", "RAINBOW " HCG_AMBER },
     { "Grey", "RAINBOW " HCG_GREY },
     { 0, 0 } };
+
+/* The Gradient page dropdown is this family without Keep Current, then Custom Gradient: list entry i is
+   hcGradients[i + 1], entry 0 the Built-in Rainbow, entry hcGradCount() Custom Gradient. Every line here ends in its
+   GRADIENT word. */
+#define HCG_CUSTOM "Custom Gradient"
+static WORD hcGradCount(void) { WORD n = 0; while (hcGradients[n + 1].name) n++; return n; }
+/* the stops of list entry i into st (room for GRADMAX): their count, 0 for the Built-in Rainbow, -1 for a bad line */
+static WORD hcGradStops(WORD i, ULONG *st)
+{
+    const char *s = strstr(hcGradients[i + 1].line, "GRADIENT=");
+    return s ? gradParse((const UBYTE *)s + 9, st) : -1;
+}
+/* the list entry that shows these n stops: a named one when they are its stops, else Custom Gradient */
+static WORD hcGradFind(const ULONG *st, WORD n)
+{
+    ULONG g[GRADMAX];
+    WORD i, c = hcGradCount();
+    for (i = 0; i < c; i++) if (hcGradStops(i, g) == n && !memcmp(g, st, (size_t)n * sizeof(ULONG))) return i;
+    return c;
+}
 
 struct HcFamily { const char *label; const struct HcPreset *p; };
 static const struct HcFamily hcFamilies[] = {

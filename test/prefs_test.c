@@ -199,6 +199,34 @@ int main(void)
         printf("[INFO] %d presets in %d families\n", count, HCP_NFAMILY);
     }
 
+    /* the Gradient page dropdown (hcGradCount, hcGradStops, hcGradFind): every named gradient parses, is found again
+       by its stops, and is written and read back as the GRADIENT of its preset line */
+    {
+        WORD c = hcGradCount(), k;
+        ULONG back[GRADMAX];
+        CHECK(c + 1 <= HCP_PRESETMAX && c >= 2 && !strcmp(hcGradients[1].name, "Built-in Rainbow") && hcFamilies[HCP_NFAMILY - 1].p == hcGradients,
+              "gradient list: %d names", c);
+        for (k = 0; k < c; k++) {
+            const char *nm = hcGradients[k + 1].name, *ln = hcGradients[k + 1].line, *g = strstr(ln, "GRADIENT=");
+            struct HcPrefs q = hcDefaults;
+            memset(st, 0, sizeof st);
+            n = hcGradStops(k, st);
+            CHECK(g && !strchr(g, ' '), "%s: GRADIENT is not the last word of its line", nm);
+            CHECK(k ? n > 0 : n == 0, "%s: %d stops", nm, n);
+            if (n < 0 || !g) continue;
+            CHECK(hcGradFind(st, n) == k, "%s: its stops select entry %d, not %d", nm, hcGradFind(st, n), k);
+            q.rainbow = 1, q.ngrad = n, memcpy(q.grad, st, sizeof st);
+            roundTrip(&q, nm);
+            hcWrite(&q, line);
+            CHECK(strlen(line) >= strlen(g) && !strcmp(line + strlen(line) - strlen(g), g), "%s: written as \"%s\", not %s", nm, line, g);
+            if (n > 0) { gradFormat(st, n, txt); CHECK(gradParse((const UBYTE *)txt, back) == n && !memcmp(back, st, n * sizeof(ULONG)), "%s: %s parses back different", nm, txt); }
+            if (n > 0) { st[0] ^= 1; CHECK(hcGradFind(st, n) == c, "%s with one colour changed is not Custom Gradient", nm); }
+        }
+        st[0] = 0x123456;
+        CHECK(hcGradFind(st, 1) == c && hcGradFind(st, 0) == 0, "one odd stop is not Custom Gradient, or no stops not Built-in Rainbow");
+        printf("[INFO] %d named gradients in the Gradient page list, then %s\n", c, HCG_CUSTOM);
+    }
+
     /* COLOR as HappyCursor takes it: #, $ or 0x is a colour, a bare number a pen */
     CHECK(hcHexColor("0xFF8000") == 0xFF8000 && hcHexColor("0Xff8000") == 0xFF8000 && hcHexColor("#00ff00") == 0xFF00 && hcHexColor("$000001") == 1 && hcHexColor("FF8000") == 0xFF8000, "hex colour");
     CHECK(hcHexColor("0x12345") < 0 && hcHexColor("0x1234567") < 0 && hcHexColor("#12345G") < 0 && hcHexColor("") < 0, "bad hex colour taken");
