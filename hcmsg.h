@@ -194,6 +194,26 @@ static UBYTE hcAppMask(const UBYTE *p, WORD w, WORD h, WORD stride, UBYTE bg, WO
     return m;
 }
 
+/* The background pen of the w x h pixels our cursor covers: the reported bg, unless one other pen fills more than
+   half of them (a marked block, inverse text, a coloured line). fill() took every pixel not in bg for text and drew
+   it in bg, so on such a cell the cursor was a plain bg block: glyph lost, no cursor pen (AGA rig 32, 2026-12-02).
+   One vote pass and one count pass, no table: fill() also runs on an app's stack (newRectFill) */
+static UBYTE hcCellBg(const UBYTE *p, WORD w, WORD h, WORD stride, UBYTE bg)
+{
+    UBYTE c = bg;
+    LONG n = 0;
+    WORD x, y;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            UBYTE v = p[(LONG)y * stride + x];
+            if (!n) { c = v; n = 1; } else n += v == c ? 1 : -1;
+        }
+    if (c == bg) return bg;
+    for (n = 0, y = 0; y < h; y++)
+        for (x = 0; x < w; x++) n += p[(LONG)y * stride + x] == c;
+    return n * 2 > (LONG)w * h ? c : bg;
+}
+
 /* An app's COMPLEMENT RectFill x0,y0..x1,y1 while its cursor fills are swallowed for the cell gx,gy,gw x gh; on: the
    app's cursor is on there as far as the app knows. 0: not a cursor fill (another size), it is drawn as it is.
    1: the cursor goes off (the app is about to draw). 2: it comes on at x0,y0, also when the "off" was never seen */

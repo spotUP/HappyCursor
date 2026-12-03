@@ -611,10 +611,19 @@ static int fill(struct Rec *r)
         }
         /* every pixel of the box: ours in our rect (none in the blink's off phase), the cell without the app's
            cursor (flipped back by m) in the rest of the cell, the screen's own pixel elsewhere */
+        if (m)
+            for (y = 0; y < r->gh; y++)
+                for (x = 0, p = r->pix + (LONG)(r->gy - r->by0 + y) * st + gx; x < r->gw; x++, p++) *p ^= m;
+        /* the cell's own background, not the reported one: a marked block or inverse text has none of bg in it */
+        y = r->y0 - r->by0 + (solid > 0 ? solid : 0);
+        if (r->x0 <= r->x1 && y <= r->y1 - r->by0) {
+            v = hcCellBg(r->pix + (LONG)y * st + r->x0 - r->bx0, r->x1 - r->x0 + 1, r->y1 - r->by0 - y + 1, st, (UBYTE)bg);
+            if (v != bg) { txt = r->pen == v ? bg : v; bg = v; }
+        }
         for (y = 0; y < ht; y++)
             for (x = 0, p = r->pix + (LONG)y * st; x < wd; x++, p++) {
                 int e = hcLiveMode(r->bx0 + x, r->by0 + y, r->x0, r->y0, r->x1, r->y1, r->gx, r->gy, r->gw, r->gh, r->off, 0);
-                v = (e & HC_INCELL) ? *p ^ m : *p;
+                v = *p;
                 *p = (e & ~HC_INCELL) == 1 ? (v == bg || y < solid + r->y0 - r->by0 ? (UBYTE)r->pen : (UBYTE)txt) : v;
             }
         WritePixelArray8(&rp, r->bx0, r->by0, r->bx1, r->by1, r->pix, &trp);

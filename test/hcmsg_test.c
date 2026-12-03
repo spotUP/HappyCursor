@@ -175,6 +175,21 @@ int main(void)
         CHECK(hcAppMask(three, 4, 2, 16, 0, -1) == 0);
     }
 
+    {   /* hcCellBg: the cursor on a marked block or inverse text keeps the glyph and its own pen, not a plain pen 0 block */
+        static const UBYTE plain[2 * 16] = { 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  0, 1, 0, 0 };
+        static const UBYTE mark[2 * 16] = { 8, 9, 9, 8, 8, 8, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0,  8, 9, 8, 8 };   /* background pen 8, text 9 */
+        static const UBYTE inv[2 * 16] = { 1, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,  1, 0, 1, 1 };    /* inverse video */
+        static const UBYTE half[2 * 16] = { 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  1, 1, 0, 0 };
+        static const UBYTE many[2 * 16] = { 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  2, 3, 4, 5 };
+        CHECK(hcCellBg(plain, 4, 2, 16, 0) == 0);   /* text on the reported background: as before */
+        CHECK(hcCellBg(mark, 4, 2, 16, 0) == 8);    /* a marked block: its pen is the background */
+        CHECK(hcCellBg(mark, 8, 1, 16, 0) == 8);
+        CHECK(hcCellBg(inv, 4, 2, 16, 0) == 1);     /* inverse text: the text pen is the background */
+        CHECK(hcCellBg(half, 4, 2, 16, 0) == 0);    /* a dense glyph, half the cell: still the reported pen */
+        CHECK(hcCellBg(many, 4, 2, 16, 0) == 0);    /* no pen has the majority: the reported pen */
+        CHECK(hcCellBg(mark, 4, 2, 16, 8) == 8);
+    }
+
     {   /* hcSwallow: CygnusEd's cursor fills never reach the screen; the white block showed on every move and typed text left ghosts */
         CHECK(hcSwallow(1, 44, 62, 8, 8, 44, 62, 51, 69) == 1);    /* on, same cell: off */
         CHECK(hcSwallow(0, 44, 62, 8, 8, 52, 62, 59, 69) == 2);    /* off, next cell: on there */
