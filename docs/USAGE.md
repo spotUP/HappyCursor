@@ -87,7 +87,8 @@ Which colour is used depends on the screen:
 `HappyCursorPrefs` (needs MUI 3.8 and the up-mcc classes that ship with the UP-Term kit) edits every setting in a window and writes it as one line of the options above to `ENV:HappyCursor.prefs`. HappyCursor reads that line only when it starts (no copy running yet), before its own arguments. A later run never reads the file: it changes the options you type and nothing else. Save keeps the line over a reboot (`ENVARC:`), Use only until the reboot; both also hand the whole line to a running copy, so the change shows at once.
 
 - Presets: whole looks and single parts. A preset leaves the Programs page and Quiet alone.
-- Cursor: style, width, blink times, colour, rainbow, jump and typing.
+- Cursor: style, width, blink times, colour and Quiet.
+- Effects: rainbow, jump and typing.
 - Gradient: the rainbow colours, built in or your own stops (`GRADIENT`).
 - Programs: String Gadgets (`GADGETS`), Editors (`API`), and the list Programs Without the Cursor (`EXCLUDE`): type a program name, Add; pick a row, Remove. Shell windows always get the cursor unless the list names their program.
 

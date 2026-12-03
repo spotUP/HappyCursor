@@ -32,7 +32,7 @@ static const char *const styleNames[] = { "Block", "Line", "Underline", NULL };
 static const char *const barsNames[] = { "Scroll", "Jump", NULL };
 static const char *const typingNames[] = { "Jump", "Still", NULL };
 static const char *const gradNames[] = { "Built-in Rainbow", "Custom Gradient", NULL };
-static const char *const tabNames[] = { "Presets", "Cursor", "Gradient", "Programs", NULL };
+static const char *const tabNames[] = { "Presets", "Cursor", "Effects", "Gradient", "Programs", NULL };
 /* the built-in rainbow as stops, the start point of a custom gradient */
 static const ULONG rainbowStops[] = { 0xFF0000, (17UL << 24) | 0xFFFF00, (33UL << 24) | 0x00FF00, (50UL << 24) | 0x00FFFF,
                                       (67UL << 24) | 0x0000FF, (83UL << 24) | 0xFF00FF };
@@ -368,14 +368,15 @@ static Object *card(const char *title, Object *body)
                          (ULONG)MUI_NewObject((char *)MUIC_UP_Text, UPA_Text_Contents, (ULONG)title, UPA_Text_Tone, (ULONG)UPV_Text_Tone_Title, TAG_DONE),
                          MUIA_Group_Child, (ULONG)body, TAG_DONE);
 }
-/* two columns: label, control; children in pairs, NULL ends */
-static Object *form(Object *first, ...)
+/* cols columns: label, control, ...; children in pairs, NULL ends */
+#define form(...) formN(2, __VA_ARGS__)
+static Object *formN(LONG cols, Object *first, ...)
 {
     struct TagItem t[24];
     Object *o;
     va_list ap; /* never walk from &first: in an inlined copy that is a local, and the children came out as stack garbage */
     int n = 0;
-    t[n].ti_Tag = MUIA_Group_Columns, t[n++].ti_Data = 2;
+    t[n].ti_Tag = MUIA_Group_Columns, t[n++].ti_Data = cols;
     t[n].ti_Tag = MUIA_FillArea, t[n++].ti_Data = FALSE;
     va_start(ap, first);
     for (o = first; o && n < 23; o = va_arg(ap, Object *)) t[n].ti_Tag = MUIA_Group_Child, t[n++].ti_Data = (ULONG)o;
@@ -387,7 +388,7 @@ static Object *form(Object *first, ...)
 static Object *build(void)
 {
     static char penText[8], colText[8];
-    Object *tabs, *pages, *presets, *cursor, *grad, *programs, *row, *stopButtons, *bottom, *listGroup, *exGroup, *bAdd, *bRem, *bUp, *bDown,
+    Object *tabs, *pages, *presets, *cursor, *effects, *grad, *programs, *row, *stopButtons, *bottom, *listGroup, *exGroup, *bAdd, *bRem, *bUp, *bDown,
         *bExAdd, *bExRem, *bSave, *bUse, *bCancel, *root;
     struct TagItem xt[] = { { UPA_List_RowHook, (ULONG)&exHook }, { UPA_List_Count, 0 }, { UPA_List_MaxRows, 5 }, { TAG_DONE, 0 } };
     struct TagItem st[NSWATCH + 4];
@@ -402,7 +403,12 @@ static Object *build(void)
             text("On Time (ms)"), oOn = slider(HCR_TIME, P.on),
             text("Off Time (ms)"), oOff = slider(HCR_TIME, P.off),
             text("Pen Number"), oPen = field(penText, "Default"),
-            text("Colour (#RRGGBB)"), oColor = field(colText, "Default"), NULL)),
+            text("Colour (#RRGGBB)"), oColor = field(colText, "Default"),
+            text("Messages"), oQuiet = check("Quiet", P.quiet), NULL)),
+        MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Rectangle, TAG_DONE),
+        TAG_DONE);
+    /* its own page: on the Cursor page the two cards made every page taller than a 512 row screen */
+    effects = MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
         MUIA_Group_Child, (ULONG)card("Rainbow and Jump", form(
             text("Rainbow"), oRainbow = check("Colour bars", P.rainbow),
             text("Speed"), oSpeed = slider(HCR_SPEED, P.speed),
@@ -411,8 +417,7 @@ static Object *build(void)
             text("Jump"), oJump = check("Hop on typing", P.jump),
             text("Height"), oHeight = slider(HCR_HEIGHT, P.height),
             text("Hop Time (ms)"), oHop = slider(HCR_HOP, P.hop),
-            text("Typing"), oTyping = cycle(typingNames, P.still),
-            text("Messages"), oQuiet = check("Quiet", P.quiet), NULL)),
+            text("Typing"), oTyping = cycle(typingNames, P.still), NULL)),
         MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Rectangle, TAG_DONE),
         TAG_DONE);
 
@@ -447,11 +452,12 @@ static Object *build(void)
     }
     presets = MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
         MUIA_Group_Child, (ULONG)card("Whole Look", form(text(hcFamilies[0].label), oPreset[0], NULL)),
-        MUIA_Group_Child, (ULONG)card("One Part at a Time", form(
+        MUIA_Group_Child, (ULONG)card("One Part at a Time", formN(4,
             text(hcFamilies[1].label), oPreset[1], text(hcFamilies[2].label), oPreset[2],
             text(hcFamilies[3].label), oPreset[3], text(hcFamilies[4].label), oPreset[4],
             text(hcFamilies[5].label), oPreset[5], text(hcFamilies[6].label), oPreset[6],
-            text(hcFamilies[7].label), oPreset[7], NULL)),
+            text(hcFamilies[7].label), oPreset[7], MUI_NewObject((char *)MUIC_Rectangle, TAG_DONE),
+            MUI_NewObject((char *)MUIC_Rectangle, TAG_DONE), NULL)),
         MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Rectangle, TAG_DONE),
         TAG_DONE);
 
@@ -470,14 +476,18 @@ static Object *build(void)
         MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Rectangle, TAG_DONE),
         TAG_DONE);
 
-    pages = MUI_NewObject((char *)MUIC_Group, MUIA_Group_PageMode, TRUE, MUIA_Group_Child, (ULONG)presets, MUIA_Group_Child, (ULONG)cursor, MUIA_Group_Child, (ULONG)grad,
+    pages = MUI_NewObject((char *)MUIC_Group, MUIA_Group_PageMode, TRUE, MUIA_Group_Child, (ULONG)presets, MUIA_Group_Child, (ULONG)cursor, MUIA_Group_Child, (ULONG)effects, MUIA_Group_Child, (ULONG)grad,
                           MUIA_Group_Child, (ULONG)programs, TAG_DONE);
     tabs = MUI_NewObject((char *)MUIC_UP_Tabs, UPA_Tabs_Captions, (ULONG)tabNames, TAG_DONE);
     bottom = MUI_NewObject((char *)MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_FillArea, FALSE, MUIA_Group_Child, (ULONG)(bSave = button("Save")),
                            MUIA_Group_Child, (ULONG)(bUse = button("Use")), MUIA_Group_Child, (ULONG)(bCancel = button("Cancel")), TAG_DONE);
     /* the pages scroll: their minimum (the Cursor page) is taller than a 512 row screen, and MUI opens no window larger than the screen */
-    root = MUI_NewObject((char *)MUIC_UP_Panel, UPA_Panel_Role, (ULONG)UPV_Panel_Role_Panel, MUIA_Group_Child, (ULONG)tabs, MUIA_Group_Child,
-                         (ULONG)MUI_NewObject((char *)MUIC_UP_Scrollgroup, MUIA_Group_Child, (ULONG)pages, TAG_DONE), MUIA_Group_Child, (ULONG)bottom, TAG_DONE);
+    root = MUI_NewObject((char *)MUIC_UP_Panel, UPA_Panel_Role, (ULONG)UPV_Panel_Role_Panel, MUIA_Group_Child,
+                         /* tabs sit on their page: KeepSpacing stops the panel from setting its two unit card gap between them */
+                         (ULONG)MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE, MUIA_Group_Spacing, 0UL, MUIA_UserData, UPV_Panel_KeepSpacing,
+                             MUIA_Group_Child, (ULONG)tabs,
+                             MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_UP_Scrollgroup, MUIA_Group_Child, (ULONG)pages, TAG_DONE), TAG_DONE),
+                         MUIA_Group_Child, (ULONG)bottom, TAG_DONE);
     if (!root) return NULL;
     oWin = MUI_NewObject((char *)MUIC_Window, MUIA_Window_Title, (ULONG) "HappyCursor Preferences", MUIA_Window_ID, 0x48435052UL,
                          MUIA_Window_RootObject, (ULONG)root, TAG_DONE);
