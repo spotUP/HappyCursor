@@ -3,6 +3,7 @@
  * Needs grad.h first. */
 #ifndef HCPREFS_H
 #define HCPREFS_H
+#include "rbwait.h"   /* LEAD */
 
 enum { HCP_BLOCK = 1, HCP_LINE, HCP_UNDERLINE };   /* = BLOCK, LINE, UNDERLINE in happycursor.c */
 
@@ -23,7 +24,7 @@ struct HcPrefs {
 };
 
 /* the defaults HappyCursor starts with (happycursor.c: static struct Cfg cfg) */
-static const struct HcPrefs hcDefaults = { 500, 500, -1, -1, HCP_BLOCK, 2, 0, 1, 0, 16, 400, 11, 0, 1, 0, 1, 1, 0, { 0 }, { 0 } };
+static const struct HcPrefs hcDefaults = { 500, 500, -1, -1, HCP_BLOCK, 2, 0, 1, 0, 16, 400, LEAD, 0, 1, 0, 1, 1, 0, { 0 }, { 0 } };
 
 /* ---- the EXCLUDE list as text: names with a comma between ---- */
 static WORD hcExCount(const char *l)

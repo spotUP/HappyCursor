@@ -27,7 +27,7 @@ Types: `/K/N` is a keyword with a number, `/K` a keyword with text, `/S` a switc
 | `NORAINBOW` | switch | | present or absent; turns the rainbow off | `HappyCursor NORAINBOW` |
 | `SPEED` | number, ticks | 1 | above 0 (0 is ignored); one tick is 1/50 second, 1 is fastest | `HappyCursor RAINBOW SPEED=2` |
 | `BARS` | text | SCROLL | `SCROLL` or `JUMP` (first letter, any case) | `HappyCursor RAINBOW JUMP BARS=JUMP` |
-| `LEAD` | number, px | 11 | any number; low resolution pixels the copper starts left of the cursor | `HappyCursor LEAD=12` |
+| `LEAD` | number, px | 4 | any number; low resolution pixels the copper starts left of the cursor | `HappyCursor LEAD=5` |
 | `JUMP` | switch | off | present or absent; hopping cursor, which does not blink | `HappyCursor JUMP` |
 | `NOJUMP` | switch | | present or absent; stops hopping | `HappyCursor NOJUMP` |
 | `HEIGHT` | number, px | 16 | 0 or more; hop height | `HappyCursor JUMP HEIGHT=4` |
@@ -123,7 +123,7 @@ Change the running copy (only the options you give change):
 - **"needs the stock ROM console.device".** UP-Term's own console.device is active. Use its own cursor settings.
 - **"HappyCursor: not running".** `QUIT` was given but no copy runs.
 - **Rainbow does not show; one message "RAINBOW needs a native chipset screen, plain blink".** The window is on an RTG screen, or no rainbow pen was available. RAINBOW works on native chipset screens only.
-- **Rainbow sits beside the cursor.** `LEAD` was measured on FS-UAE; on real hardware the rainbow can sit one copper step off. Adjust with `LEAD=<px>`, for example `LEAD=12`.
+- **Rainbow sits beside the cursor.** `LEAD` was measured on FS-UAE; on real hardware the rainbow can sit one copper step off. Adjust with `LEAD=<px>`, for example `LEAD=5`.
 - **Rainbow colours leak.** With a shared pen (16-colour screen, no free pen), pixels in that pen near the cursor on the band lines show the rainbow too. With an exclusive pen, programs that draw with fixed pen numbers can show the rainbow on the band lines.
 - **Ghost cursor in CygnusEd.** On chipset (planar) screens CygnusEd's own cursor can stay visible beside or under ours; on screens deeper than 8 bit it is kept covered.
 - **Hop vanishes in a string gadget.** A hop stays inside the gadget box; in a short box the cursor disappears at the top of the hop.

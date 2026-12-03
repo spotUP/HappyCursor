@@ -140,7 +140,7 @@ static struct Layer *pendL;          /* a COMPLEMENT RectFill newRectFill could 
 static WORD pendX, pendY, pendW, pendH;
 /* TYPING=STILL: 600 ms on the ground after a write (owner: one frame was shorter than the gap between keys) */
 #define STILLHOLD 30
-#define LEAD 11   /* low resolution pixels the copper starts left of the cursor; measured on the rig (FS-UAE AGA 640x256), see README, RAINBOW */
+#include "rbwait.h"   /* LEAD */
 static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 1, 0, 16, 40, LEAD, BARS_SCROLL, 1, 0, 1, 0, 0, { 0 }, 1 };
 static UBYTE isChild;
 static struct Device *libCon;         /* the device our own OpenDevice gave: CloseDevice needs it back */
@@ -1090,8 +1090,11 @@ static void rbCopper(WORD y0, WORD y1)
         ULONG c = hue(p);
         UWORD hi = (UWORD)(((c >> 12) & 0xf00) | ((c >> 8) & 0xf0) | ((c >> 4) & 0xf));
         for (acc += WHEEL; acc >= n; acc -= n) p++;   /* p = shift + WHEEL (y - y0) / n, no divide */
+        /* interlace: a wait line is a screen row and graphics puts it in both fields, so one set of waits per
+           field line (rows y and y + 1); y >> 1 put the rainbow at half the cursor's height, off the cursor */
+        if (lace && (y & 1) && y != y0) continue;
         if (!rbExcl) {
-            CWAIT(ucl, y >> lace, rbH);
+            CWAIT(ucl, y & ~lace, rbH);
             for (i = 0; i <= rbPad; i++) CMOVE(ucl, *reg, hi);
             CMOVE(ucl, *reg, sHi);
             if (aga) {
@@ -1101,7 +1104,7 @@ static void rbCopper(WORD y0, WORD y1)
             }
             continue;
         }
-        CWAIT(ucl, y >> lace, 0);
+        CWAIT(ucl, y & ~lace, 0);
         if (aga) {
             UWORD lo = (UWORD)(((c >> 8) & 0xf00) | ((c >> 4) & 0xf0) | (c & 0xf));
             CMOVE(ucl, *bc3, rbBc3);

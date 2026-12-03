@@ -56,7 +56,7 @@ All times are in milliseconds, rounded down to 20 ms steps (minimum 20). Full de
 | `RAINBOW` / `NORAINBOW` | Copper rainbow on or off | off |
 | `SPEED=<ticks>` | Rainbow step in 1/50 s ticks at the default HOP; scales with HOP (HOP=200 steps twice as fast) | 1 |
 | `BARS=SCROLL/JUMP` | Rainbow glides or rides with the hop | SCROLL |
-| `LEAD=<px>` | Rainbow horizontal fine tuning | 11 |
+| `LEAD=<px>` | Rainbow horizontal fine tuning | 4 |
 | `JUMP` / `NOJUMP` | Hopping cursor on or off | off |
 | `HEIGHT=<px>` | Hop height | 16 |
 | `HOP=<ms>` | Hop pace: one hop takes twice this time (minimum 80); also paces the rainbow, with or without JUMP | 400 |

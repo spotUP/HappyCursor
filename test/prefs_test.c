@@ -96,7 +96,7 @@ int main(void)
     roundTrip(&p, "defaults");
     hcWrite(&p, line);
     /* = happycursor.c: static struct Cfg cfg, in the units of the line (ON/OFF 25 ticks, HOP 40 half ticks of 20 ms) */
-    CHECK(!strcmp(line, "ON=500 OFF=500 STYLE=BLOCK WIDTH=2 COLOR=NONE NORAINBOW SPEED=1 NOJUMP HEIGHT=16 HOP=400 LEAD=11 BARS=SCROLL TYPING=STILL"
+    CHECK(!strcmp(line, "ON=500 OFF=500 STYLE=BLOCK WIDTH=2 COLOR=NONE NORAINBOW SPEED=1 NOJUMP HEIGHT=16 HOP=400 LEAD=4 BARS=SCROLL TYPING=STILL"
                         " GADGETS=ON API=ON EXCLUDE=\"\" GRADIENT=NONE"),
           "defaults line: %s", line);
     {   /* every word of the template is written by hcWrite or is one the prefs line never needs */
