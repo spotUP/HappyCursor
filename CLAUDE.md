@@ -28,3 +28,5 @@ HappyCursor (formerly BlinkMofoBlink) is an AmigaOS command-line tool (KS 3.1+) 
 ## Shipping
 
 HappyCursor and its prefs app ship through the UP-Term kit (makerelease) in /Users/spot/Code/UP-Term; kit changes are made there. HappyCursor's UP-Term console support (`HC-UPTERM` rows) is tracked in the UP-Term ledger.
+- HappyCursor has no startup code: the first code in the binary is the entry. A header with code included above `entry()` becomes the entry and the tool fails silently (rc 12644, 2026-12-03). Keep shared headers that sit above `entry()` free of code (`lead.h` holds only defines).
+- Copper on interlaced screens: a CWAIT line is a screen row, never `y >> lace`. Copper colour LEAD is 4 low resolution pixels (`lead.h`).
