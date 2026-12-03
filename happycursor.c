@@ -140,7 +140,7 @@ static struct Layer *pendL;          /* a COMPLEMENT RectFill newRectFill could 
 static WORD pendX, pendY, pendW, pendH;
 /* TYPING=STILL: 600 ms on the ground after a write (owner: one frame was shorter than the gap between keys) */
 #define STILLHOLD 30
-#include "rbwait.h"   /* LEAD */
+#include "lead.h"
 static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 1, 0, 16, 40, LEAD, BARS_SCROLL, 1, 0, 1, 0, 0, { 0 }, 1 };
 static UBYTE isChild;
 static struct Device *libCon;         /* the device our own OpenDevice gave: CloseDevice needs it back */

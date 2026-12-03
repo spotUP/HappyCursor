@@ -3,7 +3,7 @@
  * Needs grad.h first. */
 #ifndef HCPREFS_H
 #define HCPREFS_H
-#include "rbwait.h"   /* LEAD */
+#include "lead.h"
 
 enum { HCP_BLOCK = 1, HCP_LINE, HCP_UNDERLINE };   /* = BLOCK, LINE, UNDERLINE in happycursor.c */
 
