@@ -5,7 +5,7 @@ CFG ?= /Users/spot/Code/UP-Term/vtcon/build/vbcc-aos68k.cfg
 HappyCursor: happycursor.o
 	vlink -bamigahunk -x -Bstatic -Cvbcc -nostdlib -s -o $@ happycursor.o
 
-happycursor.o: happycursor.c colnear.h rbwait.h rbstep.h hcmsg.h grad.h include/happycursor.h
+happycursor.o: happycursor.c colnear.h rbwait.h copgeo.h rbstep.h hcmsg.h grad.h include/happycursor.h
 	vc +$(CFG) -I$(NDK) -cpu=68000 -O2 -c99 -warn=-1 -dontwarn=79,163,166,167,168,170,306,307,81 -c -o $@ happycursor.c
 
 clean:
@@ -22,6 +22,6 @@ test:
 # MUI prefs editor (bebbo gcc + libnix, up-mcc classes opened by name at run time; only the header is needed here)
 UPMCC ?= $(HOME)/Code/MusicPlayer/third_party/up-mcc
 AGCC ?= $(HOME)/opt/amiga/bin/m68k-amigaos-gcc
-HappyCursorPrefs: HappyCursorPrefs.c grad.h hcprefs.h include/happycursor.h
+HappyCursorPrefs: HappyCursorPrefs.c grad.h hcprefs.h rbwait.h copgeo.h include/happycursor.h
 	$(AGCC) -m68020 -mcrt=nix20 -fomit-frame-pointer -O2 -Wall -I$(UPMCC)/include -o $@ HappyCursorPrefs.c -lmui -lamiga
 .PHONY: clean test
