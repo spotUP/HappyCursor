@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `ENV:HappyCursor.prefs` is read only at the first start. A rerun changes the options typed and nothing else (before, every rerun put the whole prefs line into the running copy first). Save and Use in HappyCursorPrefs hand their line to the running copy themselves.
+- `EXCLUDE`: a list entry with a path (`C:More`) matches by its file name; a Shell back at its prompt is no longer taken for the last command it ran; a new console of an excluded program no longer shows the cursor for its first frames.
+- HappyCursorPrefs: `COLOR=0xRRGGBB` in the prefs line is read as a colour, not as pen 0; Use and Save no longer leave a file handle open.
+- `EXCLUDE=<program>,...`: programs that never get the cursor, matched by the command or task name that owns the window (console windows, string gadgets, API clients); `EXCLUDE=` clears the list. A rerun forwards it to the running copy.
+- `API=ON|OFF`: switch for programs that ask through the port (CygnusEd and GoldED scripts, DOpus); off refuses `HC_SHOW` with the new error `HCERR_OFF` (ARexx return code 10).
+- HappyCursorPrefs: the tabs sit on their page and the window fits a 640x512 screen (487 rows on the rig, before 600 with an empty band below the pages). Rainbow, jump and typing moved from the Cursor page to a new Effects page; the part presets stand in two columns.
+- HappyCursorPrefs: new Programs page with the String Gadgets (`GADGETS`) and Editors (`API`) switches and an editable list for `EXCLUDE`. Its defaults now match HappyCursor's (`TYPING=STILL`), and it no longer reads `GADGETS` as the gradient.
 - `TYPING=STILL` is now the default: a hopping cursor rests while you type and hops again 600 ms after the last key. `TYPING=JUMP` keeps the old behaviour.
 - String gadgets: the cursor in the active Intuition string gadget (old style, GadTools, requesters, BOOPSI strgclass) gets the HappyCursor style and effects, hop clipped to the gadget box. On by default; `GADGETS=OFF` turns it off, a rerun forwards it to the running copy. A running copy older than this option is left unchanged (warning, return code 5) instead of being written past its port. Not yet tested on a real Kickstart.
 - Cursor-report API: programs that draw their own cursor send its window and cell to the `HappyCursor` port (`HC_SHOW`, `HC_HIDE`, `HC_GONE`; public header `include/happycursor.h`, version 1) and get the same effect as console windows. Every message is validated; bad ones are refused with an error code.

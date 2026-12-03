@@ -184,6 +184,23 @@ int main(void)
         CHECK(hcSwallow(1, 44, 62, 8, 8, 44, 62, 51, 62) == 0);    /* another height */
     }
 
+    /* EXCLUDE names: whole name, any case, blanks around an entry, a path by its file part */
+    CHECK(hcExcluded("CED,Shell Process", "ced", -1) && hcExcluded("CED, Shell Process ,x", "Shell Process", -1));
+    CHECK(hcExcluded("ced", "Work:Tools/CED", -1) && hcExcluded("ced", "CEDxx", 3));
+    CHECK(!hcExcluded("CED", "CE", -1) && !hcExcluded("CED", "CEDX", -1) && !hcExcluded("", "CED", -1) && !hcExcluded("CED,", "", -1));
+    {
+        char o[40];
+        CHECK(hcBareExclude("EXCLUDE=\n", o, 40) == 11 && !strcmp(o, "EXCLUDE=\"\"\n"));
+        CHECK(hcBareExclude("exclude= QUIET\n", o, 40) && !strcmp(o, "exclude=\"\" QUIET\n"));
+        CHECK(hcBareExclude("RATE=300 Exclude=", o, 40) && !strcmp(o, "RATE=300 Exclude=\"\"\n"));
+        CHECK(!hcBareExclude("EXCLUDE=ed\n", o, 40) && !hcBareExclude("EXCLUDE=\"\"\n", o, 40) && !hcBareExclude("\n", o, 40));
+        CHECK(!hcBareExclude("NOEXCLUDE=\n", o, 40) && !hcBareExclude("EXCLUDE=\n", o, 12));   /* another word; no room */
+    }
+    CHECK(!hcExcluded("CED", "CED/", -1) && !hcExcluded(",,", "a", -1) && !hcExcluded("Shell", "Shell Process", -1));
+
+    /* a list entry with a path counts by its file part */
+    CHECK(hcExcluded("C:More, Work:Tools/CED", "more", -1) && hcExcluded("C:More,Work:Tools/CED", "SYS:Utilities/ced", -1));
+    CHECK(!hcExcluded("C:More", "C", -1) && !hcExcluded("C:", "C", -1) && !hcExcluded("More/x", "More", -1));
     printf(bad ? "[ERROR] %d API checks failed\n" : "[OK] API message checks\n", bad);
     return bad != 0;
 }

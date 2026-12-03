@@ -173,6 +173,11 @@ def drawn(args):
     return c, set(on[y][x * 3:x * 3 + 3] for y in range(c[1], c[1] + c[3]) for x in range(c[0], c[0] + c[2]) if off[y][x * 3:x * 3 + 3] == bg)
 (c2_, p2), (c3_, p3) = drawn('PEN=2'), drawn('PEN=3')
 verdict('PEN picks the cursor pen', len(p2) == 1 and len(p3) == 1 and p2 != p3, 'PEN=2 cell %s colours %s; PEN=3 cell %s colours %s' % (c2_, sorted(p2), c3_, sorted(p3)))
+# EXCLUDE: an idle shell's task is "Shell Process"; a path in the entry counts by its file part. Each run replaces
+# the list, and a bare EXCLUDE= clears it
+bmb('EXCLUDE="RAM:Shell Process" ON=200 OFF=200 PEN=3'); time.sleep(1.5); ne = len(set(tuple(f) for f in frames(10, 0.12)))
+rc_ex, _ = bmb('EXCLUDE='); time.sleep(1.5); nb = len(set(tuple(f) for f in frames(10, 0.12)))
+verdict('EXCLUDE stops the cursor, EXCLUDE= brings it back', ne == 1 and nb >= 2 and rc_ex == 0, 'different frames excluded %d, cleared %d, rc %d' % (ne, nb, rc_ex))
 # API: a SHOW for a window that is not one (address 0) is refused with rc 10 and the tool keeps running
 ex('Run >NIL: RexxMast >NIL:'); time.sleep(3)
 rc, o = ex('''rx "address 'HappyCursor' 'SHOW 0 1 2 3 4'; say 'rc' rc; say 'port' show('P', 'HappyCursor')"''', 30)

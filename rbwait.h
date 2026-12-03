@@ -4,8 +4,12 @@
    cursor, on other pixels in that pen (owner: "it spills copper colors to the left of the cursor"); so both the
    pixel-to-lores step and the grid step round up: the colour starts on the cursor's first pixel or up to 3 lores
    pixels inside it, never before. Shared with the host test (test/rbwait_test.c). */
-static short rbWaitH(short diw, short left, short hs, short lead)
+#ifndef RBWAIT_H
+#define RBWAIT_H
+#include "lead.h"
+static inline short rbWaitH(short diw, short left, short hs, short lead)
 {
     short v = diw + ((left + (1 << hs) - 1) >> hs) - lead;
     return v < 0 ? 0 : ((v + 3) >> 2) << 1;
 }
+#endif

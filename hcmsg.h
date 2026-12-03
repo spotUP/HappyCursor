@@ -209,10 +209,59 @@ static int hcSwallow(int on, WORD gx, WORD gy, WORD gw, WORD gh, LONG x0, LONG y
    1 when the field ending at byte end fits */
 static int hcCfgFits(LONG pri, LONG old, LONG end) { return end <= (pri > 0 ? pri : old); }
 
+/* EXCLUDE: is name (a task or command name of n characters, n < 0: up to its 0; a path counts by its file part)
+   in the comma-separated list? Letter case and blanks around a list entry do not count; an entry with a path
+   counts by its file part too */
+#define HCLOW(c) ((c) >= 'A' && (c) <= 'Z' ? (c) + 32 : (c))
+static int hcExcluded(const char *list, const char *name, int n)
+{
+    const char *p, *e, *q, *ne;
+    if (!list || !name) return 0;
+    if (n < 0) for (n = 0; name[n]; n++) ;
+    ne = name + n;
+    for (q = name; q < ne; q++) if (*q == '/' || *q == ':') name = q + 1;
+    if (name == ne) return 0;
+    for (p = list; *p; p = *e ? e + 1 : e) {
+        for (e = p; *e && *e != ','; e++) ;
+        while (*p == ' ') p++;
+        for (q = p; q < e; q++) if (*q == '/' || *q == ':') p = q + 1;   /* C:More names More */
+        for (q = name; p < e && q < ne && HCLOW(*p) == HCLOW(*q); p++, q++) ;
+        while (p < e && *p == ' ') p++;
+        if (p == e && q == ne) return 1;
+    }
+    return 0;
+}
+
 /* a string gadget's cursor cell from its box l,t,bw x bh (window pixels), the text justification (HCJ_*), the
    pixel width of the visible text (vis), of the text left of the cursor (pre) and of the cursor's character (cw),
    and the font height fh. The cell stays inside the box. 0 when the box is empty */
 enum { HCJ_LEFT, HCJ_CENTER, HCJ_RIGHT };
+/* ReadArgs refuses a keyword with nothing after its '=': a bare EXCLUDE= (any case, a whole word) becomes
+ * EXCLUDE="" in out (max bytes, newline ended). Returns the length; 0: no bare word in the line or no room, the
+ * line is used as it is.
+ * shortcut: an EXCLUDE= inside a quoted value is rewritten too, upgrade when an option takes free text. */
+static LONG hcBareExclude(const char *in, char *out, LONG max)
+{
+    static const char key[] = "EXCLUDE=";
+    const char *s = in;
+    LONG n = 0, hit = 0;
+    while (*s && *s != '\n') {
+        WORD k = 0;
+        if (s == in || s[-1] == ' ' || s[-1] == '\t')
+            while (key[k] && (key[k] == '=' ? s[k] == '=' : (s[k] & 0xDF) == key[k])) k++;
+        if (k == 8 && (s[8] == ' ' || s[8] == '\t' || s[8] == '\n' || !s[8])) {
+            if (n + 12 >= max) return 0;
+            while (k--) out[n++] = *s++;
+            out[n++] = '"', out[n++] = '"', hit = 1;
+        } else {
+            if (n + 2 >= max) return 0;
+            out[n++] = *s++;
+        }
+    }
+    out[n++] = '\n', out[n] = 0;
+    return hit ? n : 0;
+}
+
 static int hcSgCell(WORD l, WORD t, WORD bw, WORD bh, WORD just, WORD vis, WORD pre, WORD cw, WORD fh, WORD *c)
 {
     WORD x;
