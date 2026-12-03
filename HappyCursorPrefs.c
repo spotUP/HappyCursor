@@ -13,9 +13,17 @@
 #include <exec/memory.h>
 #include <exec/tasks.h>
 #include <exec/types.h>
+#include <graphics/copper.h>
+#include <graphics/gfxbase.h>
+#include <graphics/gfxmacros.h>
+#include <graphics/layers.h>
+#include <graphics/view.h>
+#include <intuition/screens.h>
 #include <libraries/mui.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
+#include <proto/graphics.h>
+#include <proto/layers.h>
 #include <proto/intuition.h>
 #include <proto/muimaster.h>
 
@@ -25,6 +33,8 @@
 #include "grad.h"
 #include "hcprefs.h"
 #include "hcpresets.h"
+#include "rbwait.h"
+#include "copgeo.h"
 
 struct Library *MUIMasterBase;
 
@@ -36,13 +46,17 @@ static const char *const tabNames[] = { "Presets", "Cursor", "Effects", "Gradien
 /* the built-in rainbow as stops, the start point of a custom gradient */
 static const ULONG rainbowStops[] = { 0xFF0000, (17UL << 24) | 0xFFFF00, (33UL << 24) | 0x00FF00, (50UL << 24) | 0x00FFFF,
                                       (67UL << 24) | 0x0000FF, (83UL << 24) | 0xFF00FF };
-#define NSWATCH 12   /* each swatch is at least two font widths: 24 made the window wider than a 640 screen */
+/* 8 swatches, SWGAP pixels apart: on a native screen one pen shows them all and a copper list changes its colour in
+   the gap before each swatch (swCopper). A copper wait and move take 20 low resolution pixels (40 hires), so 12
+   swatches in a 453 pixel window (33 pixels each) were too narrow for one clean colour change each. */
+#define NSWATCH 8
+#define SWGAP 8
 
 enum { ID_STOP = 1, ID_COLOR, ID_POS, ID_ADD, ID_REMOVE, ID_UP, ID_DOWN, ID_MODE, ID_SAVE, ID_USE, ID_CANCEL, ID_EXADD, ID_EXREMOVE, ID_PRESET };   /* ID_PRESET + family */
 
 static struct HcPrefs P;
 static Object *oStyle, *oWidth, *oOn, *oOff, *oPen, *oColor, *oRainbow, *oSpeed, *oBars, *oLead, *oJump, *oHeight, *oHop,
-    *oTyping, *oQuiet, *oGadgets, *oApi, *oExList, *oExName, *oMode, *oList, *oAdjust, *oPos, *oSwatch[NSWATCH], *oPreset[HCP_NFAMILY], *oApp, *oWin;
+    *oTyping, *oQuiet, *oGadgets, *oApi, *oExList, *oExName, *oMode, *oList, *oAdjust, *oPos, *oSwatch[NSWATCH], *oPreset[HCP_NFAMILY], *oApp, *oWin, *oPages, *oScroll;
 static const char *presetNames[HCP_NFAMILY][HCP_PRESETMAX + 1];
 static struct Hook rowHook, exHook;
 static char rowText[24], exText[HC_EXCLMAX];
@@ -201,13 +215,160 @@ static LONG rowFn(struct Hook *h, Object *o, UP_ListCell *c)
     return (LONG)rowText;
 }
 
+/* ---- the swatches on a native (planar) screen: one pen, coloured by a copper list ----
+   A 16-colour screen has no pen per swatch (the class then draws each in the nearest pen), so all swatches are
+   drawn in one pen and a user copper list sets that pen's colour in the gap left of each swatch on every line of
+   the row, and puts the screen's colour back right of the last one (as the rainbow cursor's shared pen,
+   happycursor.c rbCopper; the wait rounds up, rbWaitH, so the colour never starts left of the gap).
+   The pen is the one the Colorfield class picks for a key colour (it takes no pen number), read back from the
+   window. swPoll follows the window, the page and the scroll position and takes the list away when the row is
+   covered, the page hidden or the window closed; RTG screens keep UPA_Colorfield_RGB.
+   shortcut: 12-bit colours (the 24-bit pair is 4 moves, 64 hires pixels a swatch), upgrade: fewer, wider swatches.
+   shortcut: a viewport has one user copper list and the rainbow cursor's wins: while HappyCursor RAINBOW runs on
+   the same screen the swatches show nearest pens, upgrade: HappyCursor builds both from one list (port message).
+   shortcut: the gap fits hires and lores; on super hires the colour can start up to 8 pixels inside a swatch. */
+static ULONG swCol[NSWATCH];
+static WORD swPen = -1;               /* >= 0: the copper shows the swatches in this pen */
+static struct UCopList *swList;
+static struct Screen *swScr;
+static struct Window *swBad;          /* no usable pen in this window: nearest pens until the page or window changes */
+static UBYTE swWatch;                 /* the Gradient page shows on a native screen: poll, moves and depth changes send no input */
+static struct { struct Window *w; WORD wx, wy, x0, x1, pitch, y0, y1, lead; } swKey;   /* what the list was made for */
+
+static void swPaint(LONG key)   /* every swatch in the key colour (>= 0), or each in its own */
+{
+    WORD i;
+    for (i = 0; i < NSWATCH; i++) SetAttrs(oSwatch[i], UPA_Colorfield_RGB, key >= 0 ? (ULONG)key : swCol[i], TAG_DONE);
+}
+
+static void swRemove(void)
+{
+    struct UCopList *old = swList;
+    if (!old) return;
+    Forbid(); if (swScr->ViewPort.UCopIns == old) swScr->ViewPort.UCopIns = NULL; Permit();   /* not ours any more: the rainbow cursor put its own there */
+    RethinkDisplay();
+    FreeCopList(old->FirstCopList);
+    FreeMem(old, sizeof(*old));
+    swList = NULL;
+}
+
+static void swOff(void)
+{
+    swRemove();
+    if (swPen >= 0) { swPen = -1; swPaint(-1); }
+    swKey.w = NULL;
+}
+
+/* window rows y0..y1 of the swatch row, cut to the scroll view; 0 when none shows */
+static int swRows(WORD *y0, WORD *y1)
+{
+    *y0 = _top(oSwatch[0]); *y1 = *y0 + _height(oSwatch[0]) - 1;
+    if (*y0 < _top(oScroll)) *y0 = _top(oScroll);
+    if (*y1 > _top(oScroll) + _height(oScroll) - 1) *y1 = _top(oScroll) + _height(oScroll) - 1;
+    return *y0 + 4 <= *y1;
+}
+
+/* nothing lies over the swatch row: under another window the shared pen would colour that window's pixels */
+static int swClear(struct Window *w, WORD y0, WORD y1)
+{
+    struct ClipRect *cr;
+    WORD x0 = w->LeftEdge + _left(oSwatch[0]) - SWGAP, x1 = w->LeftEdge + _left(oSwatch[NSWATCH - 1]) + _width(oSwatch[NSWATCH - 1]) + 64;
+    int ok = 1;
+    y0 += w->TopEdge; y1 += w->TopEdge;
+    LockLayer(0, w->WLayer);
+    for (cr = w->WLayer->ClipRect; cr; cr = cr->Next)
+        if (cr->obscured && cr->bounds.MinX <= x1 && cr->bounds.MaxX >= x0 && cr->bounds.MinY <= y1 && cr->bounds.MaxY >= y0) ok = 0;
+    UnlockLayer(w->WLayer);
+    return ok;
+}
+
+/* the one pen the class draws every swatch in for some key colour: not the outline's, not the card's, a plain
+   COLORxx register (pens 0-31, no AGA bank switch); -1 when no key colour gives one */
+static WORD swFind(struct Window *w, WORD y)
+{
+    static const ULONG keys[] = { 0xFF00FF, 0x00FF00, 0xFFFF00, 0x00FFFF, 0xFF0000, 0x0000FF };
+    WORD k, i;
+    for (k = 0; k < (WORD)(sizeof(keys) / sizeof(keys[0])); k++) {
+        LONG p, edge, face;
+        swPaint((LONG)keys[k]);
+        p = ReadPixel(w->RPort, _left(oSwatch[0]) + 2, y);
+        edge = ReadPixel(w->RPort, _left(oSwatch[0]), y);
+        face = ReadPixel(w->RPort, _left(oSwatch[0]) + _width(oSwatch[0]) + SWGAP / 2, y);
+        for (i = 1; i < NSWATCH; i++) if (ReadPixel(w->RPort, _left(oSwatch[i]) + 2, y) != p) p = -1;
+        if (p >= 0 && p < 32 && p != edge && p != face) return (WORD)p;
+    }
+    return -1;
+}
+
+static void swCopper(struct Window *w, WORD y0, WORD y1, WORD lead)
+{
+    struct UCopList *ucl = AllocMem(sizeof(*ucl), MEMF_PUBLIC | MEMF_CLEAR), *old = swList;
+    struct ViewPort *vp = &w->WScreen->ViewPort;
+    WORD hs = (vp->Modes & SUPERHIRES) ? 2 : (vp->Modes & HIRES) ? 1 : 0, lace = (vp->Modes & LACE) ? 1 : 0, aga = isAGA();
+    WORD bc = aga ? bplcon3(vp) : 0, diw = diwLeft(vp), span = (4 << hs) - 1, y, i, h[NSWATCH + 1];
+    UWORD *reg = (UWORD *)(0xdff180 + 2 * swPen), *bc3 = (UWORD *)0xdff106, hi[NSWATCH], sHi, sLo;
+    ULONG t[3];
+    if (!ucl) return;
+    GetRGB32(vp->ColorMap, swPen, 1, t);
+    sHi = (UWORD)(((t[0] >> 20) & 0xf00) | ((t[1] >> 24) & 0xf0) | (t[2] >> 28));
+    sLo = (UWORD)(((t[0] >> 16) & 0xf00) | ((t[1] >> 20) & 0xf0) | ((t[2] >> 24) & 0xf));
+    /* the colour starts on the pixel given to rbWaitH or up to span pixels right of it: all of that is gap and outline */
+    for (i = 0; i < NSWATCH; i++) {
+        h[i] = rbWaitH(diw, w->LeftEdge + _left(oSwatch[i]) - span, hs, lead);
+        hi[i] = (UWORD)(((swCol[i] >> 12) & 0xf00) | ((swCol[i] >> 8) & 0xf0) | ((swCol[i] >> 4) & 0xf));
+    }
+    h[NSWATCH] = rbWaitH(diw, w->LeftEdge + _left(oSwatch[NSWATCH - 1]) + _width(oSwatch[NSWATCH - 1]), hs, lead);
+    /* a wait line is a screen row on an interlaced screen too and graphics puts it in both fields: one set of waits
+       per field line (every second row); a second set runs late and scrambles the colours */
+    y0 = (y0 + w->TopEdge) & ~lace; y1 += w->TopEdge;
+    UCopperListInit(ucl, (2 * NSWATCH + 6) * (y1 - y0 + 1) + 4);
+    for (y = y0; y <= y1; y += 1 + lace) {
+        for (i = 0; i < NSWATCH; i++) { CWAIT(ucl, y, h[i]); CMOVE(ucl, *reg, hi[i]); }
+        CWAIT(ucl, y, h[NSWATCH]);
+        CMOVE(ucl, *reg, sHi);
+        if (aga) {
+            CMOVE(ucl, *bc3, bc | 0x200);
+            CMOVE(ucl, *reg, sLo);
+            CMOVE(ucl, *bc3, bc);
+        }
+    }
+    CEND(ucl);
+    swScr = w->WScreen;
+    Forbid(); vp->UCopIns = ucl; Permit();
+    swList = ucl;
+    RethinkDisplay();
+    if (old) { FreeCopList(old->FirstCopList); FreeMem(old, sizeof(*old)); }
+}
+
+/* once per main loop turn: the copper list follows the window, or goes */
+static void swPoll(void)
+{
+    struct Window *w = (struct Window *)get1(oWin, MUIA_Window_Window);
+    __typeof__(swKey) k;
+    swWatch = 0;
+    if (!w || get1(oPages, MUIA_Group_ActivePage) != 3) { swOff(); swBad = NULL; return; }
+    if (!(GetBitMapAttr(w->WScreen->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD)) return;   /* RTG: the class shows true colours */
+    swWatch = 1;
+    memset(&k, 0, sizeof(k));
+    k.w = w; k.wx = w->LeftEdge; k.wy = w->TopEdge; k.x0 = _left(oSwatch[0]); k.x1 = _left(oSwatch[NSWATCH - 1]);
+    k.pitch = _left(oSwatch[1]) - k.x0; k.lead = (WORD)get1(oLead, MUIA_Numeric_Value);
+    if (!swRows(&k.y0, &k.y1) || !swClear(w, k.y0, k.y1) || (w->WScreen->ViewPort.UCopIns && w->WScreen->ViewPort.UCopIns != swList)) { swOff(); return; }
+    if (swPen < 0) {
+        if (swBad == w) return;
+        if ((swPen = swFind(w, (WORD)((k.y0 + k.y1) / 2))) < 0) { swBad = w; swPaint(-1); return; }
+    }
+    if (memcmp(&k, &swKey, sizeof(k))) { swCopper(w, k.y0, k.y1, k.lead); swKey = k; }
+}
+
 static void showGradient(LONG active)
 {
     static ULONG tab[GRADLEN];
     WORD i;
     if (P.ngrad == 0) { memcpy(P.grad, rainbowStops, sizeof(rainbowStops)); P.ngrad = 6; }
     gradTable(P.grad, P.ngrad, tab);
-    for (i = 0; i < NSWATCH; i++) SetAttrs(oSwatch[i], UPA_Colorfield_RGB, tab[i * (GRADLEN / NSWATCH)], TAG_DONE);
+    for (i = 0; i < NSWATCH; i++) swCol[i] = tab[i * (GRADLEN / NSWATCH)];
+    if (swPen >= 0) swKey.w = NULL;   /* copper swatches: swPoll makes the list again with the new colours */
+    else swPaint(-1);
     SetAttrs(oList, UPA_List_Count, 0UL, TAG_DONE);   /* the list redraws only when the count changes; rows may change at the same count */
     SetAttrs(oList, UPA_List_Count, (ULONG)P.ngrad, TAG_DONE);
     if (active >= P.ngrad) active = P.ngrad - 1;
@@ -362,12 +523,15 @@ static Object *nameField(const char *hint)
 }
 static Object *button(const char *s) { return MUI_NewObject((char *)MUIC_UP_Button, UPA_Button_Caption, (ULONG)s, TAG_DONE); }
 /* cards keep their natural height (weight 0); a page's last child, a Rectangle, takes the spare rows the scroll view hands it */
-static Object *card(const char *title, Object *body)
+static Object *cardAt(const char *title, Object *body, ULONG flat)
 {
-    return MUI_NewObject((char *)MUIC_UP_Panel, UPA_Panel_Role, (ULONG)UPV_Panel_Role_Raised, MUIA_VertWeight, 0UL, MUIA_Group_Child,
+    return MUI_NewObject((char *)MUIC_UP_Panel, UPA_Panel_Role, (ULONG)UPV_Panel_Role_Raised, UPA_Panel_FlatTopLeft, flat, MUIA_VertWeight, 0UL, MUIA_Group_Child,
                          (ULONG)MUI_NewObject((char *)MUIC_UP_Text, UPA_Text_Contents, (ULONG)title, UPA_Text_Tone, (ULONG)UPV_Text_Tone_Title, TAG_DONE),
                          MUIA_Group_Child, (ULONG)body, TAG_DONE);
 }
+static Object *card(const char *title, Object *body) { return cardAt(title, body, FALSE); }
+/* a page's first card: the tabs sit on its top left corner, so that corner is square */
+static Object *topCard(const char *title, Object *body) { return cardAt(title, body, TRUE); }
 /* cols columns: label, control, ...; children in pairs, NULL ends */
 #define form(...) formN(2, __VA_ARGS__)
 static Object *formN(LONG cols, Object *first, ...)
@@ -397,7 +561,7 @@ static Object *build(void)
     colourTexts(penText, colText);
 
     cursor = MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
-        MUIA_Group_Child, (ULONG)card("Cursor", form(
+        MUIA_Group_Child, (ULONG)topCard("Cursor", form(
             text("Style"), oStyle = cycle(styleNames, P.style - 1),
             text("Width"), oWidth = slider(HCR_WIDTH, P.width),
             text("On Time (ms)"), oOn = slider(HCR_TIME, P.on),
@@ -409,7 +573,7 @@ static Object *build(void)
         TAG_DONE);
     /* its own page: on the Cursor page the two cards made every page taller than a 512 row screen */
     effects = MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
-        MUIA_Group_Child, (ULONG)card("Rainbow and Jump", form(
+        MUIA_Group_Child, (ULONG)topCard("Rainbow and Jump", form(
             text("Rainbow"), oRainbow = check("Colour bars", P.rainbow),
             text("Speed"), oSpeed = slider(HCR_SPEED, P.speed),
             text("Bars"), oBars = cycle(barsNames, P.bars),
@@ -422,7 +586,7 @@ static Object *build(void)
         TAG_DONE);
 
     st[n].ti_Tag = MUIA_Group_Horiz, st[n++].ti_Data = TRUE;
-    st[n].ti_Tag = MUIA_Group_Spacing, st[n++].ti_Data = 0;
+    st[n].ti_Tag = MUIA_Group_Spacing, st[n++].ti_Data = SWGAP;
     st[n].ti_Tag = MUIA_UserData, st[n++].ti_Data = UPV_Panel_KeepSpacing;   /* else the panel spreads the swatches a gap apart */
     for (i = 0; i < NSWATCH; i++) st[n].ti_Tag = MUIA_Group_Child, st[n++].ti_Data = (ULONG)(oSwatch[i] = MUI_NewObject((char *)MUIC_UP_Colorfield, TAG_DONE));
     st[n].ti_Tag = TAG_DONE;
@@ -432,7 +596,7 @@ static Object *build(void)
                                 (ULONG)(bRem = button("Remove")), MUIA_Group_Child, (ULONG)(bUp = button("Move Up")), MUIA_Group_Child,
                                 (ULONG)(bDown = button("Move Down")), TAG_DONE);
     grad = MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
-        MUIA_Group_Child, (ULONG)card("Rainbow Colours", MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
+        MUIA_Group_Child, (ULONG)topCard("Rainbow Colours", MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
             MUIA_Group_Child, (ULONG)(oMode = cycle(gradNames, P.ngrad > 0)), MUIA_Group_Child, (ULONG)row, TAG_DONE)),
         MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_FillArea, FALSE, MUIA_VertWeight, 0UL,
             MUIA_Group_Child, (ULONG)card("Stops", MUI_NewObject((char *)MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_FillArea, FALSE,
@@ -451,7 +615,7 @@ static Object *build(void)
         oPreset[i] = cycle(presetNames[i], 0);
     }
     presets = MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
-        MUIA_Group_Child, (ULONG)card("Whole Look", form(text(hcFamilies[0].label), oPreset[0], NULL)),
+        MUIA_Group_Child, (ULONG)topCard("Whole Look", form(text(hcFamilies[0].label), oPreset[0], NULL)),
         MUIA_Group_Child, (ULONG)card("One Part at a Time", formN(4,
             text(hcFamilies[1].label), oPreset[1], text(hcFamilies[2].label), oPreset[2],
             text(hcFamilies[3].label), oPreset[3], text(hcFamilies[4].label), oPreset[4],
@@ -463,7 +627,7 @@ static Object *build(void)
 
     exGroup = UP_NewList(xt, &oExList);
     programs = MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE,
-        MUIA_Group_Child, (ULONG)card("Where the Cursor Shows", form(
+        MUIA_Group_Child, (ULONG)topCard("Where the Cursor Shows", form(
             text("Shell Windows"), text("Always"),
             text("String Gadgets"), oGadgets = check("Text fields of other programs", P.gadgets),
             text("Editors"), oApi = check("Programs that ask through ARexx", P.api), NULL)),
@@ -476,7 +640,7 @@ static Object *build(void)
         MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_Rectangle, TAG_DONE),
         TAG_DONE);
 
-    pages = MUI_NewObject((char *)MUIC_Group, MUIA_Group_PageMode, TRUE, MUIA_Group_Child, (ULONG)presets, MUIA_Group_Child, (ULONG)cursor, MUIA_Group_Child, (ULONG)effects, MUIA_Group_Child, (ULONG)grad,
+    oPages = pages = MUI_NewObject((char *)MUIC_Group, MUIA_Group_PageMode, TRUE, MUIA_Group_Child, (ULONG)presets, MUIA_Group_Child, (ULONG)cursor, MUIA_Group_Child, (ULONG)effects, MUIA_Group_Child, (ULONG)grad,
                           MUIA_Group_Child, (ULONG)programs, TAG_DONE);
     tabs = MUI_NewObject((char *)MUIC_UP_Tabs, UPA_Tabs_Captions, (ULONG)tabNames, TAG_DONE);
     bottom = MUI_NewObject((char *)MUIC_Group, MUIA_Group_Horiz, TRUE, MUIA_FillArea, FALSE, MUIA_Group_Child, (ULONG)(bSave = button("Save")),
@@ -486,7 +650,7 @@ static Object *build(void)
                          /* tabs sit on their page: KeepSpacing stops the panel from setting its two unit card gap between them */
                          (ULONG)MUI_NewObject((char *)MUIC_Group, MUIA_FillArea, FALSE, MUIA_Group_Spacing, 0UL, MUIA_UserData, UPV_Panel_KeepSpacing,
                              MUIA_Group_Child, (ULONG)tabs,
-                             MUIA_Group_Child, (ULONG)MUI_NewObject((char *)MUIC_UP_Scrollgroup, MUIA_Group_Child, (ULONG)pages, TAG_DONE), TAG_DONE),
+                             MUIA_Group_Child, (ULONG)(oScroll = MUI_NewObject((char *)MUIC_UP_Scrollgroup, MUIA_Group_Child, (ULONG)pages, TAG_DONE)), TAG_DONE),
                          MUIA_Group_Child, (ULONG)bottom, TAG_DONE);
     if (!root) return NULL;
     oWin = MUI_NewObject((char *)MUIC_Window, MUIA_Window_Title, (ULONG) "HappyCursor Preferences", MUIA_Window_ID, 0x48435052UL,
@@ -544,8 +708,15 @@ static int prefsMain(void)
             else if (id >= ID_COLOR && id <= ID_DOWN) editStop(id);
             else if (id == ID_EXADD || id == ID_EXREMOVE) editExclude(id);
             else if (id >= ID_PRESET && id < ID_PRESET + HCP_NFAMILY) applyPreset((LONG)(id - ID_PRESET), (LONG)get1(oPreset[id - ID_PRESET], UPA_Cycle_Active));
-            if (sigs && (sigs = Wait(sigs | SIGBREAKF_CTRL_C)) & SIGBREAKF_CTRL_C) break;
+            swPoll();
+            if (sigs) {
+                /* copper swatches showing: look again 25 times a second instead of sleeping until the next input */
+                if (swWatch) { Delay(2); sigs = SetSignal(0, sigs | SIGBREAKF_CTRL_C) & (sigs | SIGBREAKF_CTRL_C); }
+                else sigs = Wait(sigs | SIGBREAKF_CTRL_C);
+                if (sigs & SIGBREAKF_CTRL_C) break;
+            }
         }
+        swOff();   /* before the window goes */
         MUI_DisposeObject(oApp);
     } else PutStr((STRPTR) "HappyCursorPrefs: MUI cannot create the window (a class is missing or memory is low)\n");
     CloseLibrary(MUIMasterBase);
