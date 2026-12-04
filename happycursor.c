@@ -76,13 +76,14 @@ struct Cfg {
     WORD xgen;                /* counts changes of excl */
     /* EXCLUDE: program names, comma-separated; first byte 1 in a CLI run: not given. Stays the last field: the
        port's ln_Pri is a BYTE and holds CFGEND(xgen), the size without excl; a copy that has xgen has excl.
-       shortcut: no room for a field after xgen under this scheme (127 bytes), a later one needs a version word */
+       shortcut: no room for a field before excl under this scheme (127 bytes); editors sits after it and is told by the sign of ln_Pri (hcEdFits) */
     char excl[HC_EXCLMAX];
+    WORD editors;             /* EDITORS=ON: guessed cursor in closed-source editors (SW-9), default OFF; after excl, see hcEdFits */
 };
 struct HappyPort { struct MsgPort mp; struct Cfg cfg; };
 #define CFGEND(f) ((LONG)((char *)&((struct Cfg *)0)->f - (char *)0) + (LONG)sizeof(((struct Cfg *)0)->f))   /* byte after field f */
 /* fields after still only where the running copy's port has them (SW-8d, hcCfgFits); pri: its ln_Pri */
-#define FITS(pri, f) hcCfgFits(pri, CFGEND(still), CFGEND(f))
+#define FITS(pri, f) hcCfgFits(pri < 0 ? -pri : pri, CFGEND(still), CFGEND(f))   /* ln_Pri < 0: a copy that has editors */
 
 struct Rec {
     struct Unit *unit;
@@ -124,6 +125,7 @@ static const char usage[] =
     "  STYLE=BLOCK|LINE|UNDERLINE WIDTH=<px> RAINBOW NORAINBOW SPEED=<ticks>\n"
     "  JUMP NOJUMP HEIGHT=<px> HOP=<ms> LEAD=<px> BARS=SCROLL|JUMP TYPING=JUMP|STILL QUIET\n"
     "  GADGETS=ON|OFF GRADIENT=<pct>:RRGGBB,...|NONE API=ON|OFF EXCLUDE=<program>,...\n"
+    "  EDITORS=ON|OFF\n"
     "  QUIT  (defaults from ENV:" HC_PREFSNAME ")\n";
 static struct SignalSemaphore sem;
 static struct Rec recs[MAXUNITS];
@@ -184,7 +186,7 @@ static LONG readPrefs(struct Cfg *pc);
 static struct RDArgs *readCli(LONG *a);
 static void freeCli(struct RDArgs *rd);
 static UBYTE pline[600];            /* ENV:HappyCursor.prefs */
-#define NOTGIVEN { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1, 0, -1, -1, 0, { 0 }, -1, 0, { 1 } }   /* 0 / -2 / -1 / 0x7fff / 1: not given */
+#define NOTGIVEN { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1, 0, -1, -1, 0, { 0 }, -1, 0, { 1 }, -1 }   /* 0 / -2 / -1 / 0x7fff / 1: not given */
 
 LONG entry(void)
 {
@@ -211,7 +213,7 @@ LONG entry(void)
         if (!FindPort(PORTNAME) && readPrefs(&pc)) quiet = 1;
         if (!rd) { if (!quiet) { PrintFault(IoErr(), "HappyCursor"); PutStr(usage); } freeCli(NULL); CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
         rc = toCfg(a, &c);
-        if (rc) { say("HappyCursor: bad PEN, COLOR, STYLE, BARS, TYPING, GADGETS, GRADIENT, API or EXCLUDE\n"); say(usage); freeCli(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
+        if (rc) { say("HappyCursor: bad PEN, COLOR, STYLE, BARS, TYPING, GADGETS, GRADIENT, API, EXCLUDE or EDITORS\n"); say(usage); freeCli(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
         Forbid();
         bp = (struct HappyPort *)FindPort(PORTNAME);
         if (bp && a[9]) Signal(bp->mp.mp_SigTask, SIGBREAKF_CTRL_C);
@@ -256,7 +258,7 @@ LONG entry(void)
 #include "rbstep.h"
 #include "hcmsg.h"
 typedef char RecHoldsCodes[HC_NCODE == 8 ? 1 : -1];
-typedef char CfgPriIsByte[sizeof(struct Cfg) - HC_EXCLMAX <= 127 ? 1 : -1];   /* ln_Pri holds CFGEND(xgen) */
+typedef char CfgPriIsByte[sizeof(struct Cfg) - HC_EXCLMAX <= 127 ? 1 : -1];   /* ln_Pri holds -CFGEND(xgen) */
 
 static WORD onOff(UBYTE *s) { return (s[0] | 32) != 'o' ? -1 : (s[1] | 32) == 'n' ? 1 : (s[1] | 32) == 'f' ? 0 : -1; }
 #include "grad.h"
@@ -319,6 +321,7 @@ static LONG toCfg(LONG *a, struct Cfg *c)
     }
     if (a[20] && (c->ngrad = gradParse((UBYTE *)a[20], c->grad)) < 0) rc = RETURN_ERROR;
     if (a[21] && (c->api = onOff((UBYTE *)a[21])) < 0) rc = RETURN_ERROR;
+    if (a[23] && (c->editors = onOff((UBYTE *)a[23])) < 0) rc = RETURN_ERROR;
     if (a[22]) {   /* EXCLUDE= with nothing after it clears the list */
         UBYTE *s = (UBYTE *)a[22];
         WORD i;
@@ -395,6 +398,7 @@ static int merge(struct Cfg *t, struct Cfg *c, LONG pri)
             t->ngrad = c->ngrad, t->ggen++;
         }
     }
+    if (c->editors >= 0) { if (hcEdFits(pri, sizeof(struct Cfg))) t->editors = c->editors; else old = 1; }
     if (c->api >= 0) { if (FITS(pri, xgen)) t->api = c->api; else old = 1; }
     if (c->excl[0] != 1) {   /* the running copy looks at its windows again when xgen moves */
         if (!FITS(pri, xgen)) old = 1;
@@ -1665,7 +1669,7 @@ static void run(void)
     InitSemaphore(&sem);
     bp->mp.mp_Node.ln_Name = PORTNAME;
     bp->mp.mp_Node.ln_Type = NT_MSGPORT;
-    bp->mp.mp_Node.ln_Pri = (BYTE)CFGEND(xgen);   /* a rerun writes only the fields we have (hcCfgFits); excl: see struct Cfg */
+    bp->mp.mp_Node.ln_Pri = (BYTE)-CFGEND(xgen);   /* a rerun writes only the fields we have (hcCfgFits); excl: see struct Cfg */
     bp->mp.mp_Flags = PA_IGNORE;
     bp->mp.mp_SigTask = FindTask(NULL);
     bp->mp.mp_MsgList.lh_Head = (struct Node *)&bp->mp.mp_MsgList.lh_Tail;

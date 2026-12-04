@@ -100,7 +100,7 @@ int main(void)
                         " GADGETS=ON API=ON EXCLUDE=\"\" GRADIENT=NONE"),
           "defaults line: %s", line);
     {   /* every word of the template is written by hcWrite or is one the prefs line never needs */
-        static const char *const never[] = { "RATE", "RAINBOW", "JUMP", "QUIT", "PEN", "QUIET", NULL };   /* RATE is ON and OFF in one; the switches are written as NORAINBOW, NOJUMP or not at all */
+        static const char *const never[] = { "RATE", "RAINBOW", "JUMP", "QUIT", "PEN", "QUIET", "EDITORS", NULL };   /* EDITORS: not in the prefs line until the prefs app has it (SW-9b);  RATE is ON and OFF in one; the switches are written as NORAINBOW, NOJUMP or not at all */
         char t[] = HC_TEMPLATE, *w, *sp;
         for (w = strtok_r(t, ",", &sp); w; w = strtok_r(NULL, ",", &sp)) {
             char key[32];

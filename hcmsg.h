@@ -231,6 +231,9 @@ static int hcSwallow(int on, WORD gx, WORD gy, WORD gw, WORD gh, LONG x0, LONG y
    and writing a newer field went past its port (SW-8d). Since GADGETS the port's ln_Pri holds sizeof(struct Cfg);
    older copies leave it 0 (MEMF_CLEAR), and then only v1.0's fields (up to still, size old) may be written.
    1 when the field ending at byte end fits */
+/* EDITORS sits after excl, so the size in ln_Pri cannot tell it: a copy that has it stores the size negated.
+   pri: the port's ln_Pri, or sizeof(struct Cfg) for our own Cfg (positive, larger than any BYTE) */
+static int hcEdFits(LONG pri, LONG cfgSize) { return pri < 0 || pri >= cfgSize; }
 static int hcCfgFits(LONG pri, LONG old, LONG end) { return end <= (pri > 0 ? pri : old); }
 
 /* EXCLUDE: is name (a task or command name of n characters, n < 0: up to its 0; a path counts by its file part)

@@ -3,7 +3,7 @@
     HappyCursor [RATE=<ms>] [ON=<ms>] [OFF=<ms>] [PEN=<n>] [COLOR=#RRGGBB|<n>|NONE]
                 [STYLE=BLOCK|LINE|UNDERLINE] [WIDTH=<px>] [RAINBOW] [NORAINBOW]
                 [SPEED=<ticks>] [BARS=SCROLL|JUMP] [LEAD=<px>] [JUMP] [NOJUMP]
-                [HEIGHT=<px>] [HOP=<ms>] [TYPING=JUMP|STILL] [GADGETS=ON|OFF]
+                [HEIGHT=<px>] [HOP=<ms>] [TYPING=JUMP|STILL] [GADGETS=ON|OFF] [EDITORS=ON|OFF]
                 [API=ON|OFF] [EXCLUDE=<program>,...] [GRADIENT=<stops>|NONE] [QUIT]
 
 The first run starts a background process named `HappyCursor` and returns at once. A later run does not start a second copy: it sends its options to the running copy (it prints `HappyCursor: running copy updated`). Only the options you give change; everything else keeps its value, and `ENV:HappyCursor.prefs` is not read again. Starting from Workbench takes no options and uses the defaults.
@@ -37,6 +37,7 @@ Types: `/K/N` is a keyword with a number, `/K` a keyword with text, `/S` a switc
 | `GRADIENT` | text | NONE | the rainbow colours: stops `<percent>:<RRGGBB>` with commas between, or `NONE` for the built-in rainbow | `HappyCursor RAINBOW GRADIENT=0:FF0000,50:0000FF` |
 | `API` | text | ON | `ON` or `OFF` (any case) | `HappyCursor API=OFF` |
 | `EXCLUDE` | text | none | program names with commas between, at most 127 characters in all; no value clears the list | `HappyCursor EXCLUDE=More,"Shell Process"` |
+| `EDITORS` | text | OFF | `ON` or `OFF` (any case); experimental, planned for SW-9: a guessed cursor in CygnusEd without `HappyCED.rexx`; does nothing yet | `HappyCursor EDITORS=ON` |
 | `QUIT` | switch | | present or absent; stops the running copy | `HappyCursor QUIT` |
 
 If both a switch and its opposite are given, the opposite (`NORAINBOW`, `NOJUMP`) wins.
@@ -78,8 +79,8 @@ Which colour is used depends on the screen:
 ### Return codes and messages
 
 - 0 (OK): started, or running copy updated.
-- 5 (WARN): `QUIT` found no running copy (`HappyCursor: not running`), or UP-Term's console is active (`needs the stock ROM console.device`), or `GADGETS`, `API` or `EXCLUDE` went to a running copy older than that option (`the running copy is older`): QUIT it and run again.
-- 10 (ERROR): bad PEN, COLOR, STYLE, BARS, TYPING, GADGETS, GRADIENT or API, or an EXCLUDE list longer than 127 characters; the usage text is printed and nothing is changed.
+- 5 (WARN): `QUIT` found no running copy (`HappyCursor: not running`), or UP-Term's console is active (`needs the stock ROM console.device`), or `GADGETS`, `API`, `EXCLUDE` or `EDITORS` went to a running copy older than that option (`the running copy is older`): QUIT it and run again.
+- 10 (ERROR): bad PEN, COLOR, STYLE, BARS, TYPING, GADGETS, GRADIENT, API or EDITORS, or an EXCLUDE list longer than 127 characters; the usage text is printed and nothing is changed.
 - 20 (FAIL): the arguments cannot be read (usage text printed), or the background process cannot start.
 
 ## HappyCursorPrefs
