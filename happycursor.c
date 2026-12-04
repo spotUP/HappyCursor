@@ -1624,13 +1624,16 @@ static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPo
         bg = x->hm_BgPen < 0 ? (WORD)w->RPort->BgPen : x->hm_BgPen;
         fg = x->hm_FgPen < 0 ? (WORD)w->RPort->FgPen : x->hm_FgPen;
         /* a report of a cell without the app's own cursor while ours lies on it is stale: the script read the
-           position before the app moved on, and follow() has moved ours since */
-        if (r->drawn && r->live && r->appCur && r->gw == x->hm_Width && r->gh == x->hm_Height && r->bg == bg && r->fg == fg
+           position before the app moved on, and follow() has moved ours since. A K2 report (edOwner) comes from the
+           app's own draw this frame, so it is never stale */
+        if (o != &edOwner && r->drawn && r->live && r->appCur && r->gw == x->hm_Width && r->gh == x->hm_Height && r->bg == bg && r->fg == fg
             && (r->gx != x->hm_X || r->gy != x->hm_Y)
             && !liveRect(r, x->hm_X, x->hm_Y, x->hm_X + x->hm_Width - 1, x->hm_Y + x->hm_Height - 1, 2, 0)) return HCERR_OK;
         if (r->cap) {
             /* a swallowed cursor: the app's own fills place ours; the polled position is older than they are */
-            if (r->gw == x->hm_Width && r->gh == x->hm_Height && r->bg == bg && r->fg == fg) { r->appOn = 1; return HCERR_OK; }
+            /* a K2 report of a new cell is the app's cursor drawn by a blit (TextEditor line redraw), not a fill */
+            if (r->gw == x->hm_Width && r->gh == x->hm_Height && r->bg == bg && r->fg == fg
+                && (o != &edOwner || (r->gx == x->hm_X && r->gy == x->hm_Y))) { r->appOn = 1; return HCERR_OK; }
             capLeave(r);
         }
         if (r->drawn && (r->gx != x->hm_X || r->gy != x->hm_Y || r->gw != x->hm_Width || r->gh != x->hm_Height
