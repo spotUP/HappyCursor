@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `EDITORS=ON|OFF` (default OFF): switch for a guessed cursor in closed-source editors such as CygnusEd without `HappyCED.rexx`, planned for SW-9. It is parsed, kept and forwarded by a rerun to the running copy (an older copy is left unchanged with a warning, return code 5), and does nothing yet.
+- `EDITORS=ON|OFF` (default OFF): switch for a guessed cursor in closed-source editors such as CygnusEd without `HappyCED.rexx` (the cursor is guessed from the editor's own cell fills). It is parsed, kept and forwarded by a rerun to the running copy (an older copy is left unchanged with a warning, return code 5). The prefs app keeps an `EDITORS` word it finds in the prefs file.
 
 ## v1.1 - 2026-12-04
 

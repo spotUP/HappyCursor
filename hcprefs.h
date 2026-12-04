@@ -21,10 +21,11 @@ struct HcPrefs {
     WORD ngrad;            /* 0: built-in rainbow */
     ULONG grad[GRADMAX];
     char excl[HC_EXCLMAX]; /* EXCLUDE: program names, comma separated; empty: none */
+    LONG editors;          /* EDITORS: -1 not in the line (the prefs window has no switch; kept so a hand-added word survives Save), 0 OFF, 1 ON */
 };
 
 /* the defaults HappyCursor starts with (happycursor.c: static struct Cfg cfg) */
-static const struct HcPrefs hcDefaults = { 500, 500, -1, -1, HCP_BLOCK, 2, 0, 1, 0, 16, 400, LEAD, 0, 1, 0, 1, 1, 0, { 0 }, { 0 } };
+static const struct HcPrefs hcDefaults = { 500, 500, -1, -1, HCP_BLOCK, 2, 0, 1, 0, 16, 400, LEAD, 0, 1, 0, 1, 1, 0, { 0 }, { 0 }, -1 };
 
 /* ---- the EXCLUDE list as text: names with a comma between ---- */
 static WORD hcExCount(const char *l)
@@ -125,6 +126,7 @@ static WORD hcWrite(const struct HcPrefs *p, char *out)
     if (p->quiet) o = hcWord(o, " QUIET");
     o = hcWord(o, p->gadgets ? " GADGETS=ON" : " GADGETS=OFF");
     o = hcWord(o, p->api ? " API=ON" : " API=OFF");
+    if (p->editors >= 0) o = hcWord(o, p->editors ? " EDITORS=ON" : " EDITORS=OFF");
     o = hcWord(o, " EXCLUDE=\""), o = hcWord(o, p->excl), *o++ = '"';   /* quoted: names may hold spaces; empty clears the running copy's list */
     o = hcWord(o, " GRADIENT=");
     o += gradFormat(p->grad, p->ngrad, o);

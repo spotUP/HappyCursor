@@ -246,7 +246,7 @@ static int hcGuessPairs(const ULONG *t, const WORD *x, const WORD *y, int n, ULO
 }
 
 /* A rerun writes its settings into the running copy's port. A copy older than GADGETS has a smaller struct Cfg there,
-   and writing a newer field went past its port (SW-8d). Since GADGETS the port's ln_Pri holds sizeof(struct Cfg);
+   and writing a newer field went past its port (SW-8d). Since GADGETS the port's ln_Pri holds CFGEND(xgen) (v1.1: +106, now -106, see hcEdFits);
    older copies leave it 0 (MEMF_CLEAR), and then only v1.0's fields (up to still, size old) may be written.
    1 when the field ending at byte end fits */
 /* EDITORS sits after excl, so the size in ln_Pri cannot tell it: a copy that has it stores the size negated.

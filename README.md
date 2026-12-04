@@ -63,7 +63,7 @@ All times are in milliseconds, rounded down to 20 ms steps (minimum 20). Full de
 | `TYPING=JUMP/STILL` | Keep hopping or rest while typing (STILL stays down until 600 ms after the last key) | STILL |
 | `GADGETS=ON/OFF` | Cursor effect in Intuition string gadgets | ON |
 | `API=ON/OFF` | Cursor effect for programs that ask through the port (CygnusEd and GoldED scripts, DOpus) | ON |
-| `EDITORS=ON/OFF` | Experimental, coming in SW-9: guessed cursor in CygnusEd without `HappyCED.rexx`; does nothing yet | OFF |
+| `EDITORS=ON/OFF` | Experimental: guess the cursor of CygnusEd without `HappyCED.rexx` and draw ours there | OFF |
 | `EXCLUDE=<program>,...` | Programs that never get the cursor, by name, any case; `EXCLUDE=` with no value clears the list | none |
 | `QUIET` | Print nothing, not even errors or warnings; return codes stay | |
 | `QUIT` | Stop the running copy | |

@@ -37,7 +37,7 @@ Types: `/K/N` is a keyword with a number, `/K` a keyword with text, `/S` a switc
 | `GRADIENT` | text | NONE | the rainbow colours: stops `<percent>:<RRGGBB>` with commas between, or `NONE` for the built-in rainbow | `HappyCursor RAINBOW GRADIENT=0:FF0000,50:0000FF` |
 | `API` | text | ON | `ON` or `OFF` (any case) | `HappyCursor API=OFF` |
 | `EXCLUDE` | text | none | program names with commas between, at most 127 characters in all; no value clears the list | `HappyCursor EXCLUDE=More,"Shell Process"` |
-| `EDITORS` | text | OFF | `ON` or `OFF` (any case); experimental, planned for SW-9: a guessed cursor in CygnusEd without `HappyCED.rexx`; does nothing yet | `HappyCursor EDITORS=ON` |
+| `EDITORS` | text | OFF | `ON` or `OFF` (any case); experimental: guess the cursor of CygnusEd without `HappyCED.rexx` and draw ours there | `HappyCursor EDITORS=ON` |
 | `QUIT` | switch | | present or absent; stops the running copy | `HappyCursor QUIT` |
 
 If both a switch and its opposite are given, the opposite (`NORAINBOW`, `NOJUMP`) wins.
@@ -79,7 +79,7 @@ Which colour is used depends on the screen:
 ### Return codes and messages
 
 - 0 (OK): started, or running copy updated.
-- 5 (WARN): `QUIT` found no running copy (`HappyCursor: not running`), or UP-Term's console is active (`needs the stock ROM console.device`), or `GADGETS`, `API`, `EXCLUDE` or `EDITORS` went to a running copy older than that option (`the running copy is older`): QUIT it and run again.
+- 5 (WARN): `QUIT` found no running copy (`HappyCursor: not running`), or UP-Term's console is active (`needs the stock ROM console.device`), or `GADGETS`, `API`, `EXCLUDE` or `EDITORS` went to a running copy older than that option (`the running copy is older`): QUIT it and run again. Run the same version of HappyCursor and of its prefs app as the running copy: an older HappyCursor reports `the running copy is older` against a newer copy and changes only the oldest settings.
 - 10 (ERROR): bad PEN, COLOR, STYLE, BARS, TYPING, GADGETS, GRADIENT, API or EDITORS, or an EXCLUDE list longer than 127 characters; the usage text is printed and nothing is changed.
 - 20 (FAIL): the arguments cannot be read (usage text printed), or the background process cannot start.
 

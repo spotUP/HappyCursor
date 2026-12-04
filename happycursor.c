@@ -81,12 +81,12 @@ struct Cfg {
        port's ln_Pri is a BYTE and holds CFGEND(xgen), the size without excl; a copy that has xgen has excl.
        shortcut: no room for a field before excl under this scheme (127 bytes); editors sits after it and is told by the sign of ln_Pri (hcEdFits) */
     char excl[HC_EXCLMAX];
-    WORD editors;             /* EDITORS=ON: guessed cursor in closed-source editors (SW-9), default OFF; after excl, see hcEdFits */
+    WORD editors;             /* EDITORS=ON: guessed cursor in closed-source editors, default OFF; after excl, see hcEdFits */
 };
 struct HappyPort { struct MsgPort mp; struct Cfg cfg; };
 #define CFGEND(f) ((LONG)((char *)&((struct Cfg *)0)->f - (char *)0) + (LONG)sizeof(((struct Cfg *)0)->f))   /* byte after field f */
 /* fields after still only where the running copy's port has them (SW-8d, hcCfgFits); pri: its ln_Pri */
-#define FITS(pri, f) hcCfgFits(pri < 0 ? -pri : pri, CFGEND(still), CFGEND(f))   /* ln_Pri < 0: a copy that has editors */
+#define FITS(pri, f) hcCfgFits((pri) < 0 ? -(pri) : (pri), CFGEND(still), CFGEND(f))   /* ln_Pri < 0: a copy that has editors */
 
 struct Rec {
     struct Unit *unit;
@@ -268,7 +268,10 @@ LONG entry(void)
 #include "hcmsg.h"
 #include "hk2.h"
 typedef char RecHoldsCodes[HC_NCODE == 8 ? 1 : -1];
-typedef char CfgPriIsByte[sizeof(struct Cfg) - HC_EXCLMAX <= 127 ? 1 : -1];   /* ln_Pri holds -CFGEND(xgen) */
+#include <stddef.h>
+typedef char CfgPriIsByte[offsetof(struct Cfg, xgen) + sizeof(WORD) <= 127 ? 1 : -1];   /* ln_Pri holds -CFGEND(xgen) */
+typedef char CfgExclAfterXgen[offsetof(struct Cfg, excl) == offsetof(struct Cfg, xgen) + sizeof(WORD) ? 1 : -1];
+typedef char CfgEditorsAfterExcl[offsetof(struct Cfg, editors) >= offsetof(struct Cfg, excl) + HC_EXCLMAX ? 1 : -1];
 
 static WORD onOff(UBYTE *s) { return (s[0] | 32) != 'o' ? -1 : (s[1] | 32) == 'n' ? 1 : (s[1] | 32) == 'f' ? 0 : -1; }
 #include "grad.h"
