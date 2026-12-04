@@ -37,7 +37,7 @@ Types: `/K/N` is a keyword with a number, `/K` a keyword with text, `/S` a switc
 | `GRADIENT` | text | NONE | the rainbow colours: stops `<percent>:<RRGGBB>` with commas between, or `NONE` for the built-in rainbow | `HappyCursor RAINBOW GRADIENT=0:FF0000,50:0000FF` |
 | `API` | text | ON | `ON` or `OFF` (any case) | `HappyCursor API=OFF` |
 | `EXCLUDE` | text | none | program names with commas between, at most 127 characters in all; no value clears the list | `HappyCursor EXCLUDE=More,"Shell Process"` |
-| `EDITORS` | text | OFF | `ON` or `OFF` (any case); experimental: guess the cursor of CygnusEd without `HappyCED.rexx` and draw ours there | `HappyCursor EDITORS=ON` |
+| `EDITORS` | text | OFF | `ON` or `OFF` (any case); experimental: guess the cursor in closed-source editors (CygnusEd without `HappyCED.rexx`, MUI BetterString and TextEditor gadgets) and draw ours there | `HappyCursor EDITORS=ON` |
 | `QUIT` | switch | | present or absent; stops the running copy | `HappyCursor QUIT` |
 
 If both a switch and its opposite are given, the opposite (`NORAINBOW`, `NOJUMP`) wins.
@@ -49,6 +49,7 @@ If both a switch and its opposite are given, the opposite (`NORAINBOW`, `NOJUMP`
 - `STYLE=BLOCK` fills the character cell, `LINE` is a vertical bar at the left of the cell, `UNDERLINE` a bar at the bottom.
 - `JUMP`: the cursor hops up on an arc with a small squash on landing.
 - `GADGETS=ON`: the cursor in the active window's active string gadget (also in requesters, GadTools and BOOPSI strgclass gadgets) gets the same style and effect. A hop stays inside the gadget box. A window whose program reports its own cursor through the API keeps that cursor. `GADGETS=OFF` leaves string gadgets to Intuition.
+- `EDITORS=ON`: a best-effort guess, from the editor's own one-cell drawing, of where the cursor is in editors that do not report it: CygnusEd without `HappyCED.rexx`, and MUI BetterString and TextEditor gadgets. The guess can be wrong (a stray cursor or none), so it is off by default. `EDITORS=OFF` or an `EXCLUDE` entry drops a guessed cursor at once; `API=OFF` does not. A program that reports its own cursor (the ARexx scripts, DOpus) is never guessed.
 - `API=OFF`: programs that report their own cursor through the port (the ARexx scripts for CygnusEd and GoldED, DOpus) are refused and their cursors are handed back. An ARexx script that gets the refusal (return code 10) ends; start it again after `API=ON`.
 - `EXCLUDE`: the programs in the list never get the cursor; their windows keep the stock one. Each run replaces the whole list. Names are compared without case and without a path, and a name with a space needs quotes around the list: `EXCLUDE="Shell Process,More"`. Which name counts:
   - Console windows (Shell, CON:, RAW:, KingCON): the command the shell of that window is running (`More`, `Ed`), or the name of its process. A shell waiting at its prompt runs no command; it has the process name `Shell Process` (the boot shell: `Initial CLI`). The `Status` command lists the commands. A command started with `Run` from that window counts for the window too.

@@ -63,7 +63,7 @@ All times are in milliseconds, rounded down to 20 ms steps (minimum 20). Full de
 | `TYPING=JUMP/STILL` | Keep hopping or rest while typing (STILL stays down until 600 ms after the last key) | STILL |
 | `GADGETS=ON/OFF` | Cursor effect in Intuition string gadgets | ON |
 | `API=ON/OFF` | Cursor effect for programs that ask through the port (CygnusEd and GoldED scripts, DOpus) | ON |
-| `EDITORS=ON/OFF` | Experimental: guess the cursor of CygnusEd without `HappyCED.rexx` and draw ours there | OFF |
+| `EDITORS=ON/OFF` | Experimental best-effort guess of the cursor in closed-source editors (CygnusEd without `HappyCED.rexx`, MUI BetterString and TextEditor); can be wrong, so off by default | OFF |
 | `EXCLUDE=<program>,...` | Programs that never get the cursor, by name, any case; `EXCLUDE=` with no value clears the list | none |
 | `QUIET` | Print nothing, not even errors or warnings; return codes stay | |
 | `QUIT` | Stop the running copy | |
@@ -78,6 +78,7 @@ All times are in milliseconds, rounded down to 20 ms steps (minimum 20). Full de
 | GoldED | `rexx/HappyGoldED.rexx` through the ARexx port | NOT checked on a rig or a real GoldED; the script's editor commands are unverified |
 | DOpus 5 lister edit field | the binary cursor-report API (below), from a DOpus build with a HappyCursor client | link not yet checked on a rig |
 | Intuition string gadgets (requesters, GadTools, BOOPSI strgclass, prefs windows) | polled in the active window; `GADGETS` switch, on by default | checked on a rig |
+| CygnusEd without the script, MUI BetterString and TextEditor gadgets | guessed from the editor's own cursor drawing; `EDITORS` switch, off by default | experimental, checked on a rig |
 
 Every cursor mode (blink, `JUMP`, `STYLE=LINE` and `UNDERLINE`, `RAINBOW`) works in all of these. Limits:
 
