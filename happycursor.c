@@ -1550,8 +1550,9 @@ static int sgIs(struct Gadget *g)
 }
 
 /* once a frame: our cursor goes to the active window's active string gadget through the API path (apiDo, owner
-   sgOwner), as if the app had reported it; HC_GONE when there is none. A window an app reports for itself
-   (HC_SHOW, e.g. DOpus) wins: the gadget record yields. Intuition's redraw on a key is followed at once from the
+   sgOwner), as if the app had reported it; HC_GONE when there is none. A window whose app shows its own cursor
+   (HC_SHOW, e.g. DOpus) wins: the gadget record yields. After HC_HIDE the app shows none and the gadget gets
+   ours (DOpus keeps its record hidden after the lister inline edit; its path field got no cell, rig 32, SW-7b). Intuition's redraw on a key is followed at once from the
    RectFill patch (follow()); this poll finds the gadget, and covers when that call could not take the semaphore */
 static void sgPoll(struct Window *act)
 {
@@ -1566,7 +1567,8 @@ static void sgPoll(struct Window *act)
     WORD l = 0, t = 0, bw = 0, bh = 0, pw, ph, kind = 0, just = HCJ_LEFT, fg = -1, bg = -1, c[4];
     LONG pos = 0, disp = 0, n = 0;
     ULONG lk, v;
-    if (cfg.gadgets && act && !winEx(act) && !(act->Flags & WFLG_GIMMEZEROZERO) && !apiFind(act, NULL, 0)) {
+    struct Rec *app = act ? apiFind(act, NULL, 0) : NULL;
+    if (cfg.gadgets && act && !winEx(act) && !(act->Flags & WFLG_GIMMEZEROZERO) && !(app && app->appOn)) {
         /* shortcut: GIMMEZEROZERO windows (gadgets in the outer layer, RPort in the inner) are left out until tested */
         lk = LockIBase(0);
         pw = act->Width; ph = act->Height;
@@ -1579,8 +1581,10 @@ static void sgPoll(struct Window *act)
             t += g->TopEdge + (g->Flags & GFLG_RELBOTTOM ? ph - 1 : 0);
             bw = g->Width + (g->Flags & GFLG_RELWIDTH ? pw : 0);
             bh = g->Height + (g->Flags & GFLG_RELHEIGHT ? ph : 0);
-            if (kind == 1 && (si = (struct StringInfo *)g->SpecialInfo)) {
-                buf = si->Buffer; pos = si->BufferPos; disp = si->DispPos; n = si->NumChars;
+            /* strgclass keeps a StringInfo in SpecialInfo too: its positions where OM_GET does not answer */
+            if ((si = (struct StringInfo *)g->SpecialInfo)) { pos = si->BufferPos; disp = si->DispPos; }
+            if (kind == 1 && si) {
+                buf = si->Buffer; n = si->NumChars;
                 just = g->Activation & GACT_STRINGCENTER ? HCJ_CENTER : g->Activation & GACT_STRINGRIGHT ? HCJ_RIGHT : HCJ_LEFT;
                 if (((g->Flags & GFLG_STRINGEXTEND) || (g->Activation & GACT_STRINGEXTEND)) && si->Extension) {
                     font = si->Extension->Font; fg = si->Extension->ActivePens[0]; bg = si->Extension->ActivePens[1];
@@ -1591,8 +1595,9 @@ static void sgPoll(struct Window *act)
         /* the object's own answers, outside the lock: OM_GET runs the class dispatcher.
            shortcut: the window may close between the unlock and here, as for every API record */
         if (kind == 2 && GetAttr(STRINGA_TextVal, g, &v) && (buf = (UBYTE *)v)) {
-            GetAttr(STRINGA_BufferPos, g, &v); pos = (LONG)v;
-            GetAttr(STRINGA_DispPos, g, &v); disp = (LONG)v;
+            /* dopusstrgclass (DOpus 5 path field) left v as it was (the text pointer), so pos > n: no cell (SW-7b) */
+            if (GetAttr(STRINGA_BufferPos, g, &v)) pos = (LONG)v;
+            if (GetAttr(STRINGA_DispPos, g, &v)) disp = (LONG)v;
             if (GetAttr(STRINGA_Justification, g, &v))
                 just = v & GACT_STRINGCENTER ? HCJ_CENTER : v & GACT_STRINGRIGHT ? HCJ_RIGHT : HCJ_LEFT;
             for (n = 0; buf[n]; n++) ;
