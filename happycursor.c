@@ -1640,7 +1640,7 @@ static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPo
 }
 
 /* API or EXCLUDE may have changed, or a Shell runs another command: consoles get their flag, API records of a
-   program now refused go (the window is open: apiPrune ran) */
+   program now refused go (the window is open: apiPrune ran). EDITORS guesses go on EDITORS or EXCLUDE, never API */
 static void exSweep(void)
 {
     struct Rec *r;
@@ -1649,7 +1649,7 @@ static void exSweep(void)
     for (r = recs; r < recs + MAXUNITS; r++) {
         if (!r->unit) continue;
         if (!r->api) r->ex = (UBYTE)conEx(r);
-        else if (r->owner == &guessOwner ? !cfg.editors || winEx(r->win) : r->owner != &sgOwner && (!cfg.api || winEx(r->win)))
+        else if (r->owner == &guessOwner || r->owner == &edOwner ? !cfg.editors || winEx(r->win) : r->owner != &sgOwner && (!cfg.api || winEx(r->win)))
             apiDo(&m, r->win, r->owner);
     }
 }
