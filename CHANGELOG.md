@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.2 - 2026-12-05
 
 - `EDITORS=ON|OFF` (default OFF): switch for a guessed cursor in closed-source editors: CygnusEd without `HappyCED.rexx`, and MUI BetterString and TextEditor gadgets (the cursor is guessed from the editor's own one-cell fills and blits). It is a best-effort guess that can be wrong, so it is off by default; `EDITORS=OFF` or `EXCLUDE` drops a guessed cursor. It is parsed, kept and forwarded by a rerun to the running copy (an older copy is left unchanged with a warning, return code 5). The prefs app keeps an `EDITORS` word it finds in the prefs file.
 
