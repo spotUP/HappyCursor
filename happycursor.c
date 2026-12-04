@@ -30,6 +30,7 @@
 #include <dos/filehandler.h>
 #include <devices/console.h>
 #include <devices/conunit.h>
+#include <devices/timer.h>
 #include <intuition/intuitionbase.h>
 #include <intuition/screens.h>
 #include <intuition/classes.h>
@@ -46,6 +47,7 @@
 #include <proto/dos.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
+#include <proto/timer.h>
 #include "include/happycursor.h"
 
 #define PORTNAME HC_PORTNAME
@@ -58,6 +60,7 @@ struct ExecBase *SysBase;
 struct DosLibrary *DOSBase;
 struct GfxBase *GfxBase;
 struct IntuitionBase *IntuitionBase;
+struct Device *TimerBase;   /* only ReadEClock: the EDITORS guess times the app's fills (NULL: no guess) */
 
 struct Cfg {
     WORD on, off;        /* ticks */
@@ -165,6 +168,12 @@ static UBYTE fbWarn;                /* userPen runs in the patch too: the main l
 static WORD fbPen = -1;             /* COLOR fallback: the nearest pen visible on the background, -1 = stock pen */
 static ULONG fbPal[256];            /* the screen's pens for colVisible; static, the patch runs on small caller stacks */
 static struct MsgPort sgOwner;      /* the owner of the string gadget's API record: never a real port */
+static struct MsgPort guessOwner;   /* the owner of EDITORS' guessed record (SW-9b): never a real port */
+/* EDITORS: the gate's one-cell fills of the active window since the main loop's last look (newRectFill) */
+#define GUESSN 8
+static ULONG guessT[GUESSN], guessTpm;   /* guessTpm: E-clock ticks per ms */
+static struct timerequest guessTr;
+static WORD guessX[GUESSN], guessY[GUESSN], guessW, guessH, guessN;
 static struct { struct TextFont *font; WORD x0, y0, x1, y1; UBYTE c; } sg;   /* that gadget: font, box, the char under the cursor */
 
 static void run(void);
@@ -766,6 +775,38 @@ static void rbRemove(void)
    cell, and all that time the app's white cursor showed ("i see the white cursor leaking through when i move the
    cursor"). Under sem; the caller has just drawn */
 static void sgPoll(struct Window *act);
+static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPort *o);
+
+/* EDITORS (SW-9b): CygnusEd without HappyCED.rexx. Two cursor steps of the active window (same-ms fill pairs, D4)
+   give it a guessed API record at the last step's cell; from there the record's own machinery takes over: a pen
+   cell swallows the app's fills (newRectFill), a live cell follows them (follow). A report (HappyCED.rexx), a
+   console or a string gadget in that window wins, and the guess goes */
+static void guessPoll(struct Window *act)
+{
+    static struct Window *gw;
+    static WORD hits;
+    ULONG t[GUESSN];
+    WORD x[GUESSN], y[GUESSN], n, w, h, cx, cy, i;
+    struct Rec *r;
+    struct HappyCursorMsg m;
+    Disable();
+    for (n = guessN, i = 0; i < n; i++) { t[i] = guessT[i]; x[i] = guessX[i]; y[i] = guessY[i]; }
+    w = guessW; h = guessH; guessN = 0;
+    Enable();
+    if (act != gw) { gw = act; hits = 0; }
+    if (!act || !n || !(n = (WORD)hcGuessPairs(t, x, y, n, guessTpm, &cx, &cy))) return;
+    for (r = recs; r < recs + MAXUNITS; r++)
+        if (r->unit && r->win == act && (!r->api || r->owner != &guessOwner)) break;
+    if (r < recs + MAXUNITS) {
+        if (apiFind(act, &guessOwner, 0)) { m.hm_Type = HC_GONE; apiDo(&m, act, &guessOwner); }
+        return;
+    }
+    if ((hits += n) < 2) return;
+    hits = 2;
+    m.hm_Type = HC_SHOW; m.hm_X = cx; m.hm_Y = cy; m.hm_Width = w; m.hm_Height = h; m.hm_BgPen = m.hm_FgPen = -1;
+    apiDo(&m, act, &guessOwner);
+}
+
 static void follow(struct Layer *l, WORD x, WORD y, WORD w, WORD h)
 {
     struct Rec *r = apiFind(NULL, &sgOwner, 0);
@@ -837,6 +878,9 @@ static void newRectFill(__reg("a1") struct RastPort *rp, __reg("d0") LONG x0, __
             int k;
             LockLayerRom(rp->Layer);
             k = r->cap ? hcSwallow(r->capOn, r->gx, r->gy, r->gw, r->gh, x0, y0, x1, y1) : 0;
+            /* a guess has no report to fall back on: a fill elsewhere while the app's cursor is on is CygnusEd
+               marking a cell, never its cursor (it always takes the cursor off first); it stays on screen */
+            if (k == 2 && r->capOn && r->owner == &guessOwner) k = 0;
             if (k) {
                 erase(r);
                 r->capOn = k == 2;
@@ -868,6 +912,16 @@ static void newRectFill(__reg("a1") struct RastPort *rp, __reg("d0") LONG x0, __
            shortcut: one call kept; a second before that frame replaces it (the latest is the app's new cell) */
         if (AttemptSemaphore(&sem)) { follow(rp->Layer, x0, y0, x1 - x0 + 1, y1 - y0 + 1); ReleaseSemaphore(&sem); }
         else { Disable(); pendX = x0; pendY = y0; pendW = x1 - x0 + 1; pendH = y1 - y0 + 1; pendL = rp->Layer; Enable(); }
+        /* EDITORS: the app's own cursor, maybe. The CON handler has 656 bytes of stack here: no arrays, one call;
+           the main loop sorts pairs from marked cells (hcGuessPairs) */
+        if (cfg.editors && TimerBase && IntuitionBase->ActiveWindow && rp->Layer == IntuitionBase->ActiveWindow->WLayer
+            && hcGuessGate(x1 - x0 + 1, y1 - y0 + 1, rp->TxWidth, rp->TxHeight)) {
+            struct EClockVal ev;
+            ReadEClock(&ev);
+            Disable();
+            if (guessN < GUESSN) { guessT[guessN] = ev.ev_lo; guessX[guessN] = x0; guessY[guessN] = y0; guessW = x1 - x0 + 1; guessH = y1 - y0 + 1; guessN++; }
+            Enable();
+        }
     }
     inPatch--;
 }
@@ -1448,7 +1502,7 @@ static int conEx(struct Rec *r)
 static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPort *o)
 {
     /* API=OFF or an excluded program: its record goes, the client hears HCERR_OFF (string gadgets: sgPoll asks) */
-    int off = x->hm_Type == HC_SHOW && o != &sgOwner && (!cfg.api || winEx(w));
+    int off = x->hm_Type == HC_SHOW && o != &sgOwner && (winEx(w) || (o == &guessOwner ? !cfg.editors : !cfg.api));
     struct Rec *r = apiFind(w, o, x->hm_Type == HC_SHOW && !off);
     WORD bg, fg;
     if (off) {
@@ -1498,7 +1552,8 @@ static void exSweep(void)
     for (r = recs; r < recs + MAXUNITS; r++) {
         if (!r->unit) continue;
         if (!r->api) r->ex = (UBYTE)conEx(r);
-        else if (r->owner != &sgOwner && (!cfg.api || winEx(r->win))) apiDo(&m, r->win, r->owner);
+        else if (r->owner == &guessOwner ? !cfg.editors || winEx(r->win) : r->owner != &sgOwner && (!cfg.api || winEx(r->win)))
+            apiDo(&m, r->win, r->owner);
     }
 }
 
@@ -1667,6 +1722,11 @@ static void run(void)
     libUnit = bgreq->io_Unit;
 
     InitSemaphore(&sem);
+    if (!OpenDevice(TIMERNAME, UNIT_ECLOCK, (struct IORequest *)&guessTr, 0)) {
+        struct EClockVal ev;
+        TimerBase = guessTr.tr_node.io_Device;
+        guessTpm = ReadEClock(&ev) >> 10;   /* about a ms: no 32-bit divide on a 68000 without the runtime */
+    }
     bp->mp.mp_Node.ln_Name = PORTNAME;
     bp->mp.mp_Node.ln_Type = NT_MSGPORT;
     bp->mp.mp_Node.ln_Pri = (BYTE)-CFGEND(xgen);   /* a rerun writes only the fields we have (hcCfgFits); excl: see struct Cfg */
@@ -1723,6 +1783,7 @@ static void run(void)
             follow(l, px, py, pw, ph);
         }
         sgPoll(act);
+        guessPoll(act);
         if (!cfg.rainbow) rbRemove();
         else if (rbList && (n = rbSteps(&rbAcc, &rbCount, d, cfg.hop, cfg.speed))) {   /* scroll the rainbow, at HOP's pace */
             step = 1;
@@ -1802,6 +1863,7 @@ static void run(void)
     bgreq->io_Unit = libUnit;
     (bgreq->io_Device = libCon, CloseDevice((struct IORequest *)bgreq));
 out:
+    if (TimerBase) { CloseDevice((struct IORequest *)&guessTr); TimerBase = NULL; }
     if (bp) FreeMem(bp, sizeof(*bp));
     if (bgreq) DeleteIORequest((struct IORequest *)bgreq);
     if (rp) DeleteMsgPort(rp);
