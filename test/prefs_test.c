@@ -62,6 +62,7 @@ static void readOnto(const char *line, struct HcPrefs *p)
         else if (!strcmp(w, "BARS")) p->bars = v[0] == 'J';
         else if (!strcmp(w, "TYPING")) p->still = v[0] == 'S';
         else if (!strcmp(w, "GADGETS")) p->gadgets = !strcmp(v, "ON");
+        else if (!strcmp(w, "EDITORS")) p->editors = !strcmp(v, "ON");
         else if (!strcmp(w, "API")) p->api = !strcmp(v, "ON");
         else if (!strcmp(w, "EXCLUDE")) { memset(p->excl, 0, sizeof p->excl); strcpy(p->excl, v); }
         else if (!strcmp(w, "GRADIENT")) { p->ngrad = gradParse((const UBYTE *)v, p->grad); CHECK(p->ngrad >= 0, "GRADIENT=%s refused", v); }
@@ -70,7 +71,7 @@ static void readOnto(const char *line, struct HcPrefs *p)
 
 static void readLine(const char *line, struct HcPrefs *p)
 {
-    memset(p, 0, sizeof *p); p->pen = p->rgb = -1;
+    memset(p, 0, sizeof *p); p->pen = p->rgb = p->editors = -1;
     readOnto(line, p);
 }
 
@@ -100,7 +101,7 @@ int main(void)
                         " GADGETS=ON API=ON EXCLUDE=\"\" GRADIENT=NONE"),
           "defaults line: %s", line);
     {   /* every word of the template is written by hcWrite or is one the prefs line never needs */
-        static const char *const never[] = { "RATE", "RAINBOW", "JUMP", "QUIT", "PEN", "QUIET", NULL };   /* RATE is ON and OFF in one; the switches are written as NORAINBOW, NOJUMP or not at all */
+        static const char *const never[] = { "RATE", "RAINBOW", "JUMP", "QUIT", "PEN", "QUIET", "EDITORS", NULL };   /* EDITORS: written only when the line had it (editors >= 0);  RATE is ON and OFF in one; the switches are written as NORAINBOW, NOJUMP or not at all */
         char t[] = HC_TEMPLATE, *w, *sp;
         for (w = strtok_r(t, ",", &sp); w; w = strtok_r(NULL, ",", &sp)) {
             char key[32];
@@ -115,9 +116,11 @@ int main(void)
     p.jump = 1, p.height = 6, p.hop = 240, p.lead = -5, p.bars = 1, p.still = 0, p.quiet = 1;
     p.gadgets = 0, p.api = 0, strcpy(p.excl, "Shell Process,ed,More");   /* a name with a space: the line quotes the list */
     p.ngrad = 3, p.grad[0] = 0x00FF0000, p.grad[1] = (33UL << 24) | 0x00FF00, p.grad[2] = (100UL << 24) | 0x0000FF;
-    roundTrip(&p, "everything set");
+    p.editors = 1, roundTrip(&p, "everything set");
+    p.editors = 0, roundTrip(&p, "editors off");
+    p.editors = 1;
     hcWrite(&p, line);
-    CHECK(strstr(line, " TYPING=JUMP QUIET GADGETS=OFF API=OFF EXCLUDE=\"Shell Process,ed,More\" GRADIENT=") != NULL, "everything line: %s", line);
+    CHECK(strstr(line, " TYPING=JUMP QUIET GADGETS=OFF API=OFF EDITORS=ON EXCLUDE=\"Shell Process,ed,More\" GRADIENT=") != NULL, "everything line: %s", line);
     {   /* the longest line fits the buffers (HCP_LINEMAX here, pline in happycursor.c) */
         struct HcPrefs big = p;
         WORD k;

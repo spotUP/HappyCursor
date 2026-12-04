@@ -227,10 +227,31 @@ static int hcSwallow(int on, WORD gx, WORD gy, WORD gw, WORD gh, LONG x0, LONG y
     return on && x0 == gx && y0 == gy ? 1 : 2;
 }
 
+/* EDITORS=ON (SW-9b): an editor without a report (CygnusEd without HappyCED.rexx) toggles its own cursor with a
+   COMPLEMENT RectFill of exactly one cell of its font. A marked block row (32x8) or any other size is not it */
+static int hcGuessGate(LONG w, LONG h, LONG cw, LONG ch) { return cw > 0 && ch > 0 && w == cw && h == ch; }
+
+/* The gate's fills of one frame, in order: t in E-clock ticks, tpm ticks per ms. Only two fills in the same ms are a
+   cursor step (off at the old cell, on at the new; a typed character is two such pairs on one cell). A lone fill
+   2-3 ms after a pair is CygnusEd marking a cell: it stays the app's. Returns the pairs; *cx, *cy: the last one's
+   "on" cell. shortcut: a pair split across two frames is lost, the next key's pair counts instead */
+static int hcGuessPairs(const ULONG *t, const WORD *x, const WORD *y, int n, ULONG tpm, WORD *cx, WORD *cy)
+{
+    int i = 0, p = 0;
+    while (i + 1 < n) {
+        if (t[i + 1] - t[i] < tpm) { *cx = x[i + 1]; *cy = y[i + 1]; p++; i += 2; }
+        else i++;
+    }
+    return p;
+}
+
 /* A rerun writes its settings into the running copy's port. A copy older than GADGETS has a smaller struct Cfg there,
-   and writing a newer field went past its port (SW-8d). Since GADGETS the port's ln_Pri holds sizeof(struct Cfg);
+   and writing a newer field went past its port (SW-8d). Since GADGETS the port's ln_Pri holds CFGEND(xgen) (v1.1: +106, now -106, see hcEdFits);
    older copies leave it 0 (MEMF_CLEAR), and then only v1.0's fields (up to still, size old) may be written.
    1 when the field ending at byte end fits */
+/* EDITORS sits after excl, so the size in ln_Pri cannot tell it: a copy that has it stores the size negated.
+   pri: the port's ln_Pri, or sizeof(struct Cfg) for our own Cfg (positive, larger than any BYTE) */
+static int hcEdFits(LONG pri, LONG cfgSize) { return pri < 0 || pri >= cfgSize; }
 static int hcCfgFits(LONG pri, LONG old, LONG end) { return end <= (pri > 0 ? pri : old); }
 
 /* EXCLUDE: is name (a task or command name of n characters, n < 0: up to its 0; a path counts by its file part)

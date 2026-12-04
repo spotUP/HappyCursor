@@ -118,6 +118,8 @@ int main(void)
     /* SW-8d: a running copy's Cfg size from its port's ln_Pri; 0 = older copy with v1.0's 30 bytes */
     CHECK(hcCfgFits(0, 30, 30) && !hcCfgFits(0, 30, 32) && !hcCfgFits(0, 30, 34));
     CHECK(hcCfgFits(34, 30, 34) && hcCfgFits(34, 30, 32) && !hcCfgFits(32, 30, 34));
+    /* EDITORS: ln_Pri -106 (new copy), 0 and +106 (v1.0, v1.1) against our own 236 */
+    CHECK(hcEdFits(-106, 236) && hcEdFits(236, 236) && !hcEdFits(0, 236) && !hcEdFits(106, 236));
     {   /* console handler processes learn() may ask (SW-4b) */
         char kc[2][32] = { "KCON", "KRAW" };
         CHECK(hcKingCon((const UBYTE *)"L:KingCON-handler", 17) && hcKingCon((const UBYTE *)"kingcon-handler", 15));
@@ -214,6 +216,19 @@ int main(void)
         CHECK(hcSwallow(1, 44, 62, 8, 8, 44, 62, 107, 69) == 0);   /* a marked block, not the cursor: drawn */
         CHECK(hcSwallow(1, 44, 62, 8, 8, 44, 62, 51, 62) == 0);    /* another height */
     }
+    {   /* EDITORS guess: one font cell only; same-ms pairs only, a lone fill 2-3 ms later is a marked cell */
+        ULONG t[6]; WORD x[6] = { 44, 52, 44, 0, 0, 0 }, y[6] = { 62, 62, 62, 0, 0, 0 }, cx = -1, cy = -1;
+        CHECK(hcGuessGate(8, 8, 8, 8) && !hcGuessGate(32, 8, 8, 8) && !hcGuessGate(8, 9, 8, 8) && !hcGuessGate(8, 8, 0, 0));
+        t[0] = 1000; t[1] = 1300; t[2] = 1000 + 2 * 709;   /* 709 ticks per ms: off 44, on 52 same ms, mark 44 2 ms on */
+        CHECK(hcGuessPairs(t, x, y, 3, 709, &cx, &cy) == 1 && cx == 52 && cy == 62);
+        CHECK(hcGuessPairs(t, x, y, 1, 709, &cx, &cy) == 0);   /* one lone fill */
+        t[1] = 1000 + 3 * 709; cx = -1;                       /* two lone fills 3 ms apart: no pair */
+        CHECK(hcGuessPairs(t, x, y, 2, 709, &cx, &cy) == 0 && cx == -1);
+        t[0] = 0xfffffe00; t[1] = 0x00000010;                   /* the E-clock low word wrapped between them */
+        CHECK(hcGuessPairs(t, x, y, 2, 709, &cx, &cy) == 1 && cx == 52);
+        x[0] = x[1] = x[2] = x[3] = 60; t[0] = 5000; t[1] = 5100; t[2] = 5200; t[3] = 5300;   /* a typed character */
+        CHECK(hcGuessPairs(t, x, y, 4, 709, &cx, &cy) == 2 && cx == 60);
+    }
 
     /* EXCLUDE names: whole name, any case, blanks around an entry, a path by its file part */
     CHECK(hcExcluded("CED,Shell Process", "ced", -1) && hcExcluded("CED, Shell Process ,x", "Shell Process", -1));
@@ -232,6 +247,7 @@ int main(void)
     /* a list entry with a path counts by its file part */
     CHECK(hcExcluded("C:More, Work:Tools/CED", "more", -1) && hcExcluded("C:More,Work:Tools/CED", "SYS:Utilities/ced", -1));
     CHECK(!hcExcluded("C:More", "C", -1) && !hcExcluded("C:", "C", -1) && !hcExcluded("More/x", "More", -1));
+    CHECK(hcEdFits(-10, 100) && hcEdFits(100, 100) && !hcEdFits(99, 100));   /* a copy with editors sets ln_Pri < 0 */
     printf(bad ? "[ERROR] %d API checks failed\n" : "[OK] API message checks\n", bad);
     return bad != 0;
 }

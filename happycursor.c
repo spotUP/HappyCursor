@@ -30,6 +30,7 @@
 #include <dos/filehandler.h>
 #include <devices/console.h>
 #include <devices/conunit.h>
+#include <devices/timer.h>
 #include <intuition/intuitionbase.h>
 #include <intuition/screens.h>
 #include <intuition/classes.h>
@@ -46,6 +47,7 @@
 #include <proto/dos.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
+#include <proto/timer.h>
 #include "include/happycursor.h"
 
 #define PORTNAME HC_PORTNAME
@@ -58,6 +60,7 @@ struct ExecBase *SysBase;
 struct DosLibrary *DOSBase;
 struct GfxBase *GfxBase;
 struct IntuitionBase *IntuitionBase;
+struct Device *TimerBase;   /* only ReadEClock: the EDITORS guess times the app's fills (NULL: no guess) */
 
 struct Cfg {
     WORD on, off;        /* ticks */
@@ -76,13 +79,14 @@ struct Cfg {
     WORD xgen;                /* counts changes of excl */
     /* EXCLUDE: program names, comma-separated; first byte 1 in a CLI run: not given. Stays the last field: the
        port's ln_Pri is a BYTE and holds CFGEND(xgen), the size without excl; a copy that has xgen has excl.
-       shortcut: no room for a field after xgen under this scheme (127 bytes), a later one needs a version word */
+       shortcut: no room for a field before excl under this scheme (127 bytes); editors sits after it and is told by the sign of ln_Pri (hcEdFits) */
     char excl[HC_EXCLMAX];
+    WORD editors;             /* EDITORS=ON: guessed cursor in closed-source editors, default OFF; after excl, see hcEdFits */
 };
 struct HappyPort { struct MsgPort mp; struct Cfg cfg; };
 #define CFGEND(f) ((LONG)((char *)&((struct Cfg *)0)->f - (char *)0) + (LONG)sizeof(((struct Cfg *)0)->f))   /* byte after field f */
 /* fields after still only where the running copy's port has them (SW-8d, hcCfgFits); pri: its ln_Pri */
-#define FITS(pri, f) hcCfgFits(pri, CFGEND(still), CFGEND(f))
+#define FITS(pri, f) hcCfgFits((pri) < 0 ? -(pri) : (pri), CFGEND(still), CFGEND(f))   /* ln_Pri < 0: a copy that has editors */
 
 struct Rec {
     struct Unit *unit;
@@ -124,6 +128,7 @@ static const char usage[] =
     "  STYLE=BLOCK|LINE|UNDERLINE WIDTH=<px> RAINBOW NORAINBOW SPEED=<ticks>\n"
     "  JUMP NOJUMP HEIGHT=<px> HOP=<ms> LEAD=<px> BARS=SCROLL|JUMP TYPING=JUMP|STILL QUIET\n"
     "  GADGETS=ON|OFF GRADIENT=<pct>:RRGGBB,...|NONE API=ON|OFF EXCLUDE=<program>,...\n"
+    "  EDITORS=ON|OFF\n"
     "  QUIT  (defaults from ENV:" HC_PREFSNAME ")\n";
 static struct SignalSemaphore sem;
 static struct Rec recs[MAXUNITS];
@@ -149,6 +154,11 @@ static struct Screen *rbScr;
 static WORD rbOff, rbK;   /* bars offset in lines; BARS_SCROLL ping-pong phase 0..127 */
 static WORD rbPen = -1, rbShift, rbCount, rbY0 = -1, rbY1, rbBc3, rbH, rbPad;   /* rbH: wait column, rbPad: extra moves for a wide cursor */
 static UBYTE rbExcl;                /* rbPen is ours alone (ObtainPen); else it is the screen's own pen */
+/* the screen rbAcquire last refused (RTG, no free pen): its cells are drawn plain, and that is no move out of the
+   rainbow. Before, the main loop erased such a cell every frame and the patches never drew it, so CygnusEd's own
+   cursor showed after a typed character with EDITORS=ON RAINBOW on RTG (SW-9b-2a, rig 32, 2026-12-04) */
+static struct Screen *rbNo;
+#define RBWAIT(scr) (cfg.rainbow && rbScr != (scr) && rbNo != (scr))   /* the patch leaves the draw to the main loop */
 static LONG rbAcc;                  /* rbSteps: hop-scaled ticks toward the next step */
 static WORD jt;                     /* JUMP phase, ticks into the hop */
 static struct UCopList *rbList;
@@ -163,6 +173,12 @@ static UBYTE fbWarn;                /* userPen runs in the patch too: the main l
 static WORD fbPen = -1;             /* COLOR fallback: the nearest pen visible on the background, -1 = stock pen */
 static ULONG fbPal[256];            /* the screen's pens for colVisible; static, the patch runs on small caller stacks */
 static struct MsgPort sgOwner;      /* the owner of the string gadget's API record: never a real port */
+static struct MsgPort guessOwner;   /* the owner of EDITORS' guessed record (SW-9b): never a real port */
+/* EDITORS: the gate's one-cell fills of the active window since the main loop's last look (newRectFill) */
+#define GUESSN 8
+static ULONG guessT[GUESSN], guessTpm;   /* guessTpm: E-clock ticks per ms */
+static struct timerequest guessTr;
+static WORD guessX[GUESSN], guessY[GUESSN], guessW, guessH, guessN;
 static struct { struct TextFont *font; WORD x0, y0, x1, y1; UBYTE c; } sg;   /* that gadget: font, box, the char under the cursor */
 
 static void run(void);
@@ -184,7 +200,7 @@ static LONG readPrefs(struct Cfg *pc);
 static struct RDArgs *readCli(LONG *a);
 static void freeCli(struct RDArgs *rd);
 static UBYTE pline[600];            /* ENV:HappyCursor.prefs */
-#define NOTGIVEN { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1, 0, -1, -1, 0, { 0 }, -1, 0, { 1 } }   /* 0 / -2 / -1 / 0x7fff / 1: not given */
+#define NOTGIVEN { 0, 0, -2, -2, 0, 0, -1, 0, -1, -1, 0, 0x7fff, -1, -1, 0, -1, -1, 0, { 0 }, -1, 0, { 1 }, -1 }   /* 0 / -2 / -1 / 0x7fff / 1: not given */
 
 LONG entry(void)
 {
@@ -211,7 +227,7 @@ LONG entry(void)
         if (!FindPort(PORTNAME) && readPrefs(&pc)) quiet = 1;
         if (!rd) { if (!quiet) { PrintFault(IoErr(), "HappyCursor"); PutStr(usage); } freeCli(NULL); CloseLibrary((struct Library *)DOSBase); return RETURN_FAIL; }
         rc = toCfg(a, &c);
-        if (rc) { say("HappyCursor: bad PEN, COLOR, STYLE, BARS, TYPING, GADGETS, GRADIENT, API or EXCLUDE\n"); say(usage); freeCli(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
+        if (rc) { say("HappyCursor: bad PEN, COLOR, STYLE, BARS, TYPING, GADGETS, GRADIENT, API, EXCLUDE or EDITORS\n"); say(usage); freeCli(rd); CloseLibrary((struct Library *)DOSBase); return rc; }
         Forbid();
         bp = (struct HappyPort *)FindPort(PORTNAME);
         if (bp && a[9]) Signal(bp->mp.mp_SigTask, SIGBREAKF_CTRL_C);
@@ -255,8 +271,12 @@ LONG entry(void)
 #include "rbwait.h"
 #include "rbstep.h"
 #include "hcmsg.h"
+#include "hk2.h"
 typedef char RecHoldsCodes[HC_NCODE == 8 ? 1 : -1];
-typedef char CfgPriIsByte[sizeof(struct Cfg) - HC_EXCLMAX <= 127 ? 1 : -1];   /* ln_Pri holds CFGEND(xgen) */
+#include <stddef.h>
+typedef char CfgPriIsByte[offsetof(struct Cfg, xgen) + sizeof(WORD) <= 127 ? 1 : -1];   /* ln_Pri holds -CFGEND(xgen) */
+typedef char CfgExclAfterXgen[offsetof(struct Cfg, excl) == offsetof(struct Cfg, xgen) + sizeof(WORD) ? 1 : -1];
+typedef char CfgEditorsAfterExcl[offsetof(struct Cfg, editors) >= offsetof(struct Cfg, excl) + HC_EXCLMAX ? 1 : -1];
 
 static WORD onOff(UBYTE *s) { return (s[0] | 32) != 'o' ? -1 : (s[1] | 32) == 'n' ? 1 : (s[1] | 32) == 'f' ? 0 : -1; }
 #include "grad.h"
@@ -319,6 +339,7 @@ static LONG toCfg(LONG *a, struct Cfg *c)
     }
     if (a[20] && (c->ngrad = gradParse((UBYTE *)a[20], c->grad)) < 0) rc = RETURN_ERROR;
     if (a[21] && (c->api = onOff((UBYTE *)a[21])) < 0) rc = RETURN_ERROR;
+    if (a[23] && (c->editors = onOff((UBYTE *)a[23])) < 0) rc = RETURN_ERROR;
     if (a[22]) {   /* EXCLUDE= with nothing after it clears the list */
         UBYTE *s = (UBYTE *)a[22];
         WORD i;
@@ -395,6 +416,7 @@ static int merge(struct Cfg *t, struct Cfg *c, LONG pri)
             t->ngrad = c->ngrad, t->ggen++;
         }
     }
+    if (c->editors >= 0) { if (hcEdFits(pri, sizeof(struct Cfg))) t->editors = c->editors; else old = 1; }
     if (c->api >= 0) { if (FITS(pri, xgen)) t->api = c->api; else old = 1; }
     if (c->excl[0] != 1) {   /* the running copy looks at its windows again when xgen moves */
         if (!FITS(pri, xgen)) old = 1;
@@ -762,6 +784,38 @@ static void rbRemove(void)
    cell, and all that time the app's white cursor showed ("i see the white cursor leaking through when i move the
    cursor"). Under sem; the caller has just drawn */
 static void sgPoll(struct Window *act);
+static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPort *o);
+
+/* EDITORS (SW-9b): CygnusEd without HappyCED.rexx. Two cursor steps of the active window (same-ms fill pairs, D4)
+   give it a guessed API record at the last step's cell; from there the record's own machinery takes over: a pen
+   cell swallows the app's fills (newRectFill), a live cell follows them (follow). A report (HappyCED.rexx), a
+   console or a string gadget in that window wins, and the guess goes */
+static void guessPoll(struct Window *act)
+{
+    static struct Window *gw;
+    static WORD hits;
+    ULONG t[GUESSN];
+    WORD x[GUESSN], y[GUESSN], n, w, h, cx, cy, i;
+    struct Rec *r;
+    struct HappyCursorMsg m;
+    Disable();
+    for (n = guessN, i = 0; i < n; i++) { t[i] = guessT[i]; x[i] = guessX[i]; y[i] = guessY[i]; }
+    w = guessW; h = guessH; guessN = 0;
+    Enable();
+    if (act != gw) { gw = act; hits = 0; }
+    if (!act || !n || !(n = (WORD)hcGuessPairs(t, x, y, n, guessTpm, &cx, &cy))) return;
+    for (r = recs; r < recs + MAXUNITS; r++)
+        if (r->unit && r->win == act && (!r->api || r->owner != &guessOwner)) break;
+    if (r < recs + MAXUNITS) {
+        if (apiFind(act, &guessOwner, 0)) { m.hm_Type = HC_GONE; apiDo(&m, act, &guessOwner); }
+        return;
+    }
+    if ((hits += n) < 2) return;
+    hits = 2;
+    m.hm_Type = HC_SHOW; m.hm_X = cx; m.hm_Y = cy; m.hm_Width = w; m.hm_Height = h; m.hm_BgPen = m.hm_FgPen = -1;
+    apiDo(&m, act, &guessOwner);
+}
+
 static void follow(struct Layer *l, WORD x, WORD y, WORD w, WORD h)
 {
     struct Rec *r = apiFind(NULL, &sgOwner, 0);
@@ -776,7 +830,7 @@ static void follow(struct Layer *l, WORD x, WORD y, WORD w, WORD h)
         sgPoll(act);
         if ((r = apiFind(NULL, &sgOwner, 0)) && r->appOn) {
             r->hold = cfg.on; r->typed = STILLHOLD;
-            if (!cfg.rainbow || rbScr == act->WScreen) { noCop = 1; draw(r, 1); noCop = 0; }
+            if (!RBWAIT(act->WScreen)) { noCop = 1; draw(r, 1); noCop = 0; }
         }
         return;
     }
@@ -789,7 +843,7 @@ static void follow(struct Layer *l, WORD x, WORD y, WORD w, WORD h)
         r->gx = x; r->gy = y; r->away = 0; r->off = 0; r->hold = cfg.on; r->typed = STILLHOLD;
     }
     /* our cell: the app's cursor went off under ours, and draw() takes ours away until that cursor is back */
-    if (!cfg.rainbow || !active || rbScr == r->win->WScreen) { noCop = 1; draw(r, active); noCop = 0; }
+    if (!active || !RBWAIT(r->win->WScreen)) { noCop = 1; draw(r, active); noCop = 0; }
 }
 
 /* A pen cell's saved pixels hold the screen as it would be without us. An app's COMPLEMENT RectFill over a drawn box
@@ -814,11 +868,109 @@ static void compMirror(struct RastPort *rp, LONG x0, LONG y0, LONG x1, LONG y1, 
     }
 }
 
+/* ---- SW-9c K2 (EDITORS=ON), patch side: an app's cursor drawn as a one-cell pen RectFill, straight into its window
+   (MUI TextEditor) or into an offscreen bitmap then blitted to the window (MUI BetterString) (SW-9a, rig 32,
+   2026-12-04). Decisions in hk2.h; sw9-design.md 3.1-3.3. The patches only record and swallow, with almost no
+   stack (the CON handler has 656 B free); edPoll classifies once a frame ---- */
+typedef void (*BltFn)(__reg("a0") struct BitMap *, __reg("d0") LONG, __reg("d1") LONG, __reg("a1") struct RastPort *,
+                      __reg("d2") LONG, __reg("d3") LONG, __reg("d4") LONG, __reg("d5") LONG, __reg("d6") ULONG,
+                      __reg("a6") struct Library *);
+#define LVO_BLTBMRP (-606)
+static BltFn oldBlt;
+static struct MsgPort edOwner;      /* the owner of the guessed editor cursor's API record: never a real port */
+/* written in the patches under Disable, taken by edPoll: candidates in the active window since the last frame,
+   the last one (edCb: the bitmap it was blitted from, NULL drawn direct), a foreign draw over the shown cell */
+static UBYTE edN, edCov;
+static struct Layer *edCl;
+static struct BitMap *edCb;
+static WORD edCx, edCy, edCw, edCh;
+static struct BitMap *edOb;         /* offscreen: the bitmap of the last candidate, and those since its last blit */
+static UBYTE edOn;
+static WORD edOx, edOy, edOw, edOh;
+/* the confirmed cursor (edPoll, under sem): its window layer (NULL: none), learned bitmap, cell */
+static struct Layer *edL;
+static struct BitMap *edBm;
+static WORD edX, edY, edW, edH;
+
+/* the confirmed cursor at its new cell in the app's own graphics call, as follow() does. Under sem */
+static void edNow(struct Layer *l, WORD x, WORD y, WORD w)
+{
+    struct Rec *r = apiFind(NULL, &edOwner, 0);
+    WORD active;
+    if (!r || !r->appOn || r->win->WLayer != l) return;
+    if (r->drawn && !intact(r)) r->drawn = 0;   /* the app drew over ours: our save holds its old pixels */
+    if (r->gx != x || r->gy != y || r->gw != w) { erase(r); r->gx = x; r->gy = y; r->gw = w; edX = x; edY = y; edW = w; }
+    r->off = 0; r->hold = cfg.on; r->typed = STILLHOLD;
+    active = r->win == IntuitionBase->ActiveWindow;
+    if (!cfg.rainbow || !active || rbScr == r->win->WScreen) { noCop = 1; draw(r, active); noCop = 0; }
+}
+
+/* from newRectFill, outermost call only (ours draw with inPatch > 1). 1: swallowed (decision D1), the char the
+   app draws next lands on a clean cell */
+static int edRectFill(struct RastPort *rp, LONG x0, LONG y0, LONG x1, LONG y1)
+{
+    struct Layer *l = rp->Layer;
+    struct Window *act;
+    WORD w = (WORD)(x1 - x0 + 1), h = (WORD)(y1 - y0 + 1);
+    if (!cfg.editors || inPatch != 1 || !rp->Font || FindTask(NULL) == mainTask) return 0;
+    /* erase test on window fills only: BetterString's offscreen RastPort pens are not the window's (rig 32, unverified cause) */
+    if (!hk2Size(rp->DrawMode, rp->FgPen, l ? rp->BgPen : (UBYTE)~rp->FgPen, w, h, rp->Font->tf_XSize, rp->Font->tf_YSize)) {
+        /* a foreign draw over our cell, or another cursor (Intuition's string gadget, a COMPLEMENT cell) in the
+           window: the object left. BetterString does not redraw when a plain string gadget takes the input, so
+           that cursor is the only sign (rig 32 RTG, SW-9c-fix 2026-12-04) */
+        if (l && l == edL && ((rp->DrawMode & COMPLEMENT) ? w < 64 && h < 64 : hk2Hit(edX, edY, edW, edH, (WORD)x0, (WORD)y0, w, h))) edCov = 1;
+        return 0;
+    }
+    if (l) {   /* direct: only into the active window */
+        if (!(act = IntuitionBase->ActiveWindow) || l != act->WLayer) return 0;
+        /* the same cell filled twice in a frame (TextEditor at a click) is one candidate */
+        Disable(); if (edN < 255 && !(edN && edCl == l && !edCb && edCx == (WORD)x0 && edCy == (WORD)y0 && edCw == w && edCh == h)) edN++; edCl = l; edCb = NULL; edCx = (WORD)x0; edCy = (WORD)y0; edCw = w; edCh = h; Enable();
+        if (l != edL || edBm || h != edH) return 0;
+        if (AttemptSemaphore(&sem)) { edNow(l, (WORD)x0, (WORD)y0, w); ReleaseSemaphore(&sem); }
+        return 1;
+    }
+    if (!rp->BitMap) return 0;
+    Disable();
+    if (edOb != rp->BitMap) { edOb = rp->BitMap; edOn = 0; }
+    if (edOn < 255) edOn++;
+    edOx = (WORD)x0; edOy = (WORD)y0; edOw = w; edOh = h;
+    Enable();
+    return rp->BitMap == edBm && edL && h == edH;   /* ours goes in at the blit (newBlt) */
+}
+
+/* the offscreen field reaches the window: exactly one candidate in it since its last blit maps to a window cell */
+static void newBlt(__reg("a0") struct BitMap *src, __reg("d0") LONG sx, __reg("d1") LONG sy, __reg("a1") struct RastPort *rp,
+                   __reg("d2") LONG dx, __reg("d3") LONG dy, __reg("d4") LONG bw, __reg("d5") LONG bh, __reg("d6") ULONG mt,
+                   __reg("a6") struct Library *g)
+{
+    struct Window *act;
+    WORD x, y;
+    int k = 0;
+    inPatch++;
+    oldBlt(src, sx, sy, rp, dx, dy, bw, bh, mt, g);
+    if (cfg.editors && inPatch == 1 && rp->Layer && (act = IntuitionBase->ActiveWindow) && rp->Layer == act->WLayer
+        && FindTask(NULL) != mainTask) {
+        Disable();
+        if (src == edOb) {
+            if (edOn == 1 && hk2Map(edOx, edOy, edOw, edOh, (WORD)sx, (WORD)sy, (WORD)dx, (WORD)dy, (WORD)bw, (WORD)bh, &x, &y)) {
+                k = 1; if (edN < 255) edN++; edCl = rp->Layer; edCb = src; edCx = x; edCy = y; edCw = edOw; edCh = edOh;
+            }
+            edOn = 0;
+        }
+        if (!k && rp->Layer == edL && hk2Hit(edX, edY, edW, edH, (WORD)dx, (WORD)dy, (WORD)bw, (WORD)bh)) edCov = 1;
+        Enable();
+        if (k && rp->Layer == edL && src == edBm && edCh == edH && AttemptSemaphore(&sem)) { edNow(rp->Layer, x, y, edCw); ReleaseSemaphore(&sem); }
+    }
+    inPatch--;
+}
+/* ---- end SW-9c K2 patch side ---- */
+
 static void newRectFill(__reg("a1") struct RastPort *rp, __reg("d0") LONG x0, __reg("d1") LONG y0, __reg("d2") LONG x1,
                         __reg("d3") LONG y1, __reg("a6") struct Library *g)
 {
     struct Rec *r;
     inPatch++;
+    if (edRectFill(rp, x0, y0, x1, y1)) { inPatch--; return; }   /* SW-9c K2 */
     /* A swallowed cursor. CygnusEd 4.20 brackets every draw with its cursor: off at the cell, its text or scroll,
        on at the new cell, all cell-sized COMPLEMENT fills (graphics probe, AGA rig 32, 2026-12-02). Mirroring those
        into a saved cell lost the race with the text drawn between them: the save went stale, erase() refused it,
@@ -833,6 +985,9 @@ static void newRectFill(__reg("a1") struct RastPort *rp, __reg("d0") LONG x0, __
             int k;
             LockLayerRom(rp->Layer);
             k = r->cap ? hcSwallow(r->capOn, r->gx, r->gy, r->gw, r->gh, x0, y0, x1, y1) : 0;
+            /* a guess has no report to fall back on: a fill elsewhere while the app's cursor is on is CygnusEd
+               marking a cell, never its cursor (it always takes the cursor off first); it stays on screen */
+            if (k == 2 && r->capOn && r->owner == &guessOwner) k = 0;
             if (k) {
                 erase(r);
                 r->capOn = k == 2;
@@ -841,7 +996,7 @@ static void newRectFill(__reg("a1") struct RastPort *rp, __reg("d0") LONG x0, __
                     /* no wait under the app's layer lock: without sem the main loop draws ours at its next frame */
                     if (AttemptSemaphore(&sem)) {
                         WORD active = r->win == IntuitionBase->ActiveWindow;
-                        if (!cfg.rainbow || !active || rbScr == r->win->WScreen) { noCop = 1; draw(r, active); noCop = 0; }
+                        if (!active || !RBWAIT(r->win->WScreen)) { noCop = 1; draw(r, active); noCop = 0; }
                         ReleaseSemaphore(&sem);
                     }
                 }
@@ -864,6 +1019,16 @@ static void newRectFill(__reg("a1") struct RastPort *rp, __reg("d0") LONG x0, __
            shortcut: one call kept; a second before that frame replaces it (the latest is the app's new cell) */
         if (AttemptSemaphore(&sem)) { follow(rp->Layer, x0, y0, x1 - x0 + 1, y1 - y0 + 1); ReleaseSemaphore(&sem); }
         else { Disable(); pendX = x0; pendY = y0; pendW = x1 - x0 + 1; pendH = y1 - y0 + 1; pendL = rp->Layer; Enable(); }
+        /* EDITORS: the app's own cursor, maybe. The CON handler has 656 bytes of stack here: no arrays, one call;
+           the main loop sorts pairs from marked cells (hcGuessPairs) */
+        if (cfg.editors && TimerBase && IntuitionBase->ActiveWindow && rp->Layer == IntuitionBase->ActiveWindow->WLayer
+            && hcGuessGate(x1 - x0 + 1, y1 - y0 + 1, rp->TxWidth, rp->TxHeight)) {
+            struct EClockVal ev;
+            ReadEClock(&ev);
+            Disable();
+            if (guessN < GUESSN) { guessT[guessN] = ev.ev_lo; guessX[guessN] = x0; guessY[guessN] = y0; guessW = x1 - x0 + 1; guessH = y1 - y0 + 1; guessN++; }
+            Enable();
+        }
     }
     inPatch--;
 }
@@ -899,7 +1064,7 @@ static void newBeginIO(__reg("a1") struct IORequest *io, __reg("a6") struct Devi
             /* Draw again now: before, the cursor stayed erased until the next frame, so held keys and key repeat
                (backspace too) showed it missing on every write and it flickered. A first rainbow on a new screen
                needs RethinkDisplay: the main loop does that */
-            if (!r->conShown && (!cfg.rainbow || !active || rbScr == w->WScreen)) { noCop = 1; draw(r, active); noCop = 0; }
+            if (!r->conShown && (!active || !RBWAIT(w->WScreen))) { noCop = 1; draw(r, active); noCop = 0; }
         }
         ReleaseSemaphore(&sem);
     } else
@@ -1057,13 +1222,13 @@ static WORD rbAcquire(struct Screen *scr, WORD bg)
     if (rbScr == scr && rbExcl) return rbPen;
     if (rbScr != scr) {
         rbRemove();
-        if (!(GetBitMapAttr(scr->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD)) return -1;   /* RTG */
+        if (!(GetBitMapAttr(scr->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD)) { rbNo = scr; return -1; }   /* RTG */
         /* pens 1-31: plain COLORxx registers, no AGA bank switch. From 31 down the first pen taken was
            beyond a 16-colour screen and no rainbow ever showed (rig 16, 2026-11-26) */
         for (p = (n > 32 ? 32 : n) - 1; p >= 1; p--)
             if (ObtainPen(scr->ViewPort.ColorMap, p, 0, 0, 0, PEN_EXCLUSIVE) == p) break;
-        if (p < 1 && n > 32) return -1;
-        rbScr = scr; rbExcl = p >= 1; rbPen = p;
+        if (p < 1 && n > 32) { rbNo = scr; return -1; }
+        rbNo = NULL; rbScr = scr; rbExcl = p >= 1; rbPen = p;
         rbBc3 = isAGA() ? bplcon3(&scr->ViewPort) : 0;
     }
     if (!rbExcl && rbPen != ((n - 1) ^ bg)) { rbPen = (n - 1) ^ bg; rbY0 = -1; }   /* new pen: new list */
@@ -1444,7 +1609,7 @@ static int conEx(struct Rec *r)
 static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPort *o)
 {
     /* API=OFF or an excluded program: its record goes, the client hears HCERR_OFF (string gadgets: sgPoll asks) */
-    int off = x->hm_Type == HC_SHOW && o != &sgOwner && (!cfg.api || winEx(w));
+    int off = x->hm_Type == HC_SHOW && o != &sgOwner && o != &edOwner && (winEx(w) || (o == &guessOwner ? !cfg.editors : !cfg.api));
     struct Rec *r = apiFind(w, o, x->hm_Type == HC_SHOW && !off);
     WORD bg, fg;
     if (off) {
@@ -1459,13 +1624,16 @@ static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPo
         bg = x->hm_BgPen < 0 ? (WORD)w->RPort->BgPen : x->hm_BgPen;
         fg = x->hm_FgPen < 0 ? (WORD)w->RPort->FgPen : x->hm_FgPen;
         /* a report of a cell without the app's own cursor while ours lies on it is stale: the script read the
-           position before the app moved on, and follow() has moved ours since */
-        if (r->drawn && r->live && r->appCur && r->gw == x->hm_Width && r->gh == x->hm_Height && r->bg == bg && r->fg == fg
+           position before the app moved on, and follow() has moved ours since. A K2 report (edOwner) comes from the
+           app's own draw this frame, so it is never stale */
+        if (o != &edOwner && r->drawn && r->live && r->appCur && r->gw == x->hm_Width && r->gh == x->hm_Height && r->bg == bg && r->fg == fg
             && (r->gx != x->hm_X || r->gy != x->hm_Y)
             && !liveRect(r, x->hm_X, x->hm_Y, x->hm_X + x->hm_Width - 1, x->hm_Y + x->hm_Height - 1, 2, 0)) return HCERR_OK;
         if (r->cap) {
             /* a swallowed cursor: the app's own fills place ours; the polled position is older than they are */
-            if (r->gw == x->hm_Width && r->gh == x->hm_Height && r->bg == bg && r->fg == fg) { r->appOn = 1; return HCERR_OK; }
+            /* a K2 report of a new cell is the app's cursor drawn by a blit (TextEditor line redraw), not a fill */
+            if (r->gw == x->hm_Width && r->gh == x->hm_Height && r->bg == bg && r->fg == fg
+                && (o != &edOwner || (r->gx == x->hm_X && r->gy == x->hm_Y))) { r->appOn = 1; return HCERR_OK; }
             capLeave(r);
         }
         if (r->drawn && (r->gx != x->hm_X || r->gy != x->hm_Y || r->gw != x->hm_Width || r->gh != x->hm_Height
@@ -1485,7 +1653,7 @@ static LONG apiDo(const struct HappyCursorMsg *x, struct Window *w, struct MsgPo
 }
 
 /* API or EXCLUDE may have changed, or a Shell runs another command: consoles get their flag, API records of a
-   program now refused go (the window is open: apiPrune ran) */
+   program now refused go (the window is open: apiPrune ran). EDITORS guesses go on EDITORS or EXCLUDE, never API */
 static void exSweep(void)
 {
     struct Rec *r;
@@ -1494,7 +1662,8 @@ static void exSweep(void)
     for (r = recs; r < recs + MAXUNITS; r++) {
         if (!r->unit) continue;
         if (!r->api) r->ex = (UBYTE)conEx(r);
-        else if (r->owner != &sgOwner && (!cfg.api || winEx(r->win))) apiDo(&m, r->win, r->owner);
+        else if (r->owner == &guessOwner || r->owner == &edOwner ? !cfg.editors || winEx(r->win) : r->owner != &sgOwner && (!cfg.api || winEx(r->win)))
+            apiDo(&m, r->win, r->owner);
     }
 }
 
@@ -1641,6 +1810,38 @@ static void sgPoll(struct Window *act)
     if (r) { m.hm_Type = HC_GONE; apiDo(&m, r->win, &sgOwner); }
 }
 
+/* ---- SW-9c K2, main loop side: once a frame under sem, the frame's candidates become the active window's guessed
+   cursor (hk2Frame), through the API path with owner edOwner as sgPoll does. A console, an app that reports its own
+   cell, the string gadget path and EXCLUDE win ---- */
+static struct Hk2Cls edCls;
+static void edPoll(struct Window *act, ULONG now)
+{
+    struct HappyCursorMsg m;
+    struct Rec *r = apiFind(NULL, &edOwner, 0), *x;
+    struct Layer *cl;
+    struct BitMap *cb;
+    WORD cx, cy, cw, ch;
+    int n, cov, a;
+    Disable(); n = edN; cov = edCov; cl = edCl; cb = edCb; cx = edCx; cy = edCy; cw = edCw; ch = edCh; edN = 0; edCov = 0; Enable();
+    if (act && (!cfg.editors || winEx(act) || (act->Flags & WFLG_GIMMEZEROZERO) || ((x = apiFind(act, NULL, 0)) && x->appOn)
+                || ((x = apiFind(NULL, &sgOwner, 0)) && x->win == act))) act = NULL;
+    for (x = recs; act && x < recs + MAXUNITS; x++)
+        if (x->unit && !x->api && ((struct ConUnit *)x->unit)->cu_Window == act) act = NULL;   /* a console draws its own */
+    if (r && r->win != act) { m.hm_Type = HC_GONE; apiDo(&m, r->win, &edOwner); r = NULL; }
+    if (!act) { edL = NULL; edCls.hits = 0; return; }
+    if (cl != act->WLayer) n = 0;
+    if (r && r->drawn && !intact(r)) r->drawn = 0;   /* the app redrew the cell: erase() must not paint our old save back */
+    a = hk2Frame(&edCls, n, ch, cov, now);
+    if (a == HK2_SHOW) {
+        m.hm_Type = HC_SHOW; m.hm_X = cx; m.hm_Y = cy; m.hm_Width = cw; m.hm_Height = ch; m.hm_BgPen = -1; m.hm_FgPen = -1;
+        if (apiDo(&m, act, &edOwner) == HCERR_OK) { edX = cx; edY = cy; edW = cw; edH = ch; edBm = cb; edL = act->WLayer; }
+    } else if (a == HK2_HIDE) {
+        edL = NULL;   /* the app's cursor is drawn for real again until the next confirmed hit */
+        if (r) { m.hm_Type = HC_HIDE; apiDo(&m, act, &edOwner); }
+    }
+}
+/* ---- end SW-9c K2 main loop side ---- */
+
 static void run(void)
 {
     struct MsgPort *rp;
@@ -1663,9 +1864,14 @@ static void run(void)
     libUnit = bgreq->io_Unit;
 
     InitSemaphore(&sem);
+    if (!OpenDevice(TIMERNAME, UNIT_ECLOCK, (struct IORequest *)&guessTr, 0)) {
+        struct EClockVal ev;
+        TimerBase = guessTr.tr_node.io_Device;
+        guessTpm = ReadEClock(&ev) >> 10;   /* about a ms: no 32-bit divide on a 68000 without the runtime */
+    }
     bp->mp.mp_Node.ln_Name = PORTNAME;
     bp->mp.mp_Node.ln_Type = NT_MSGPORT;
-    bp->mp.mp_Node.ln_Pri = (BYTE)CFGEND(xgen);   /* a rerun writes only the fields we have (hcCfgFits); excl: see struct Cfg */
+    bp->mp.mp_Node.ln_Pri = (BYTE)-CFGEND(xgen);   /* a rerun writes only the fields we have (hcCfgFits); excl: see struct Cfg */
     bp->mp.mp_Flags = PA_IGNORE;
     bp->mp.mp_SigTask = FindTask(NULL);
     bp->mp.mp_MsgList.lh_Head = (struct Node *)&bp->mp.mp_MsgList.lh_Tail;
@@ -1680,6 +1886,7 @@ static void run(void)
     oldClose = (CloseFn)SetFunction((struct Library *)con, LIB_CLOSE, (APTR)newClose);
     mainTask = FindTask(NULL);
     oldRectFill = (RectFillFn)SetFunction((struct Library *)GfxBase, LVO_RECTFILL, (APTR)newRectFill);
+    oldBlt = (BltFn)SetFunction((struct Library *)GfxBase, LVO_BLTBMRP, (APTR)newBlt);   /* SW-9c K2 */
     AddPort(&bp->mp);
     Permit();
 
@@ -1719,6 +1926,8 @@ static void run(void)
             follow(l, px, py, pw, ph);
         }
         sgPoll(act);
+        guessPoll(act);
+        edPoll(act, vb);   /* SW-9c K2 */
         if (!cfg.rainbow) rbRemove();
         else if (rbList && (n = rbSteps(&rbAcc, &rbCount, d, cfg.hop, cfg.speed))) {   /* scroll the rainbow, at HOP's pace */
             step = 1;
@@ -1734,6 +1943,7 @@ static void run(void)
         }
         for (r = recs; r < recs + MAXUNITS; r++) {
             WORD active, want;
+            struct Window *rw;
             if (!r->unit) continue;
             if (r->ex) {   /* EXCLUDE: ours goes, the console's own cursor comes back (as at quit) */
                 erase(r);
@@ -1741,13 +1951,14 @@ static void run(void)
                 continue;
             }
             if (!r->api && r->appOn && r->conShown && !r->pstate) { conWrite(r, "\x9b" "0 p", 4); r->conShown = 0; }
-            active = (r->api ? r->win : ((struct ConUnit *)r->unit)->cu_Window) == act;
+            rw = r->api ? r->win : ((struct ConUnit *)r->unit)->cu_Window;
+            active = rw == act;
             want = r->appOn && !r->conShown && (!active || r->hold > 0 || phaseOn || cfg.jump);   /* a hop is motion enough: no blink */
             /* an app that keeps its own cursor (CygnusEd) would show it in our off phase: there the cell stays
                drawn, as the mask */
             r->off = !want && r->api && r->own && r->appOn;
             if (r->hold > 0) r->hold -= d;
-            if (r->drawn && (r->rb != (active && cfg.rainbow))) erase(r);   /* moved in or out of rainbow */
+            if (r->drawn && r->rb != (active && cfg.rainbow && rbNo != rw->WScreen)) erase(r);   /* moved in or out of rainbow */
             if ((want || r->off) && (!r->drawn || cfg.jump || rbStale || r->live || r->own)) {   /* a jumping cursor is redrawn when its shape moves */
                 draw(r, active);
                 if (fbWarn && !r->api) { fbWarn = 0; if (!cfg.quiet) colorWarn(r); }
@@ -1775,14 +1986,17 @@ static void run(void)
         }
     rbRemove();
     obRelease();
+    edL = NULL;   /* SW-9c K2: no more swallowing, ours is gone */
     ReleaseSemaphore(&sem);
     for (;;) {
         Forbid();
         if (vec(con, DEV_BEGINIO) == (APTR)newBeginIO && vec(con, LIB_CLOSE) == (APTR)newClose
-            && vec((struct Device *)GfxBase, LVO_RECTFILL) == (APTR)newRectFill) {
+            && vec((struct Device *)GfxBase, LVO_RECTFILL) == (APTR)newRectFill
+            && vec((struct Device *)GfxBase, LVO_BLTBMRP) == (APTR)newBlt) {
             SetFunction((struct Library *)con, DEV_BEGINIO, (APTR)oldBeginIO);
             SetFunction((struct Library *)con, LIB_CLOSE, (APTR)oldClose);
             SetFunction((struct Library *)GfxBase, LVO_RECTFILL, (APTR)oldRectFill);
+            SetFunction((struct Library *)GfxBase, LVO_BLTBMRP, (APTR)oldBlt);
             break;
         }
         Permit();
@@ -1798,6 +2012,7 @@ static void run(void)
     bgreq->io_Unit = libUnit;
     (bgreq->io_Device = libCon, CloseDevice((struct IORequest *)bgreq));
 out:
+    if (TimerBase) { CloseDevice((struct IORequest *)&guessTr); TimerBase = NULL; }
     if (bp) FreeMem(bp, sizeof(*bp));
     if (bgreq) DeleteIORequest((struct IORequest *)bgreq);
     if (rp) DeleteMsgPort(rp);

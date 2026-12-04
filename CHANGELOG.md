@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `EDITORS=ON|OFF` (default OFF): switch for a guessed cursor in closed-source editors such as CygnusEd without `HappyCED.rexx` (the cursor is guessed from the editor's own cell fills). It is parsed, kept and forwarded by a rerun to the running copy (an older copy is left unchanged with a warning, return code 5). The prefs app keeps an `EDITORS` word it finds in the prefs file.
+
 ## v1.1 - 2026-12-04
 
 - `ENV:HappyCursor.prefs` is read only at the first start. A rerun changes the options typed and nothing else (before, every rerun put the whole prefs line into the running copy first). Save and Use in HappyCursorPrefs hand their line to the running copy themselves.

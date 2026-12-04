@@ -11,4 +11,5 @@ thoughts/spot/
 thoughts/searchable/
 test/prefs_test
 HappyCursorPrefs
+test/hk2_test
 test/colnear_test
