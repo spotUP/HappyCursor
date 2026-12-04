@@ -3,7 +3,7 @@
 checks the tool refuses UP-Term's console.device, then on the ROM console measures blink / jump / text /
 rainbow / quit with pixel reads, writes rigtest-result.txt, leaves the rig up.
 Run: UPTERM_RIG=16 UPTERM_ROOT=... python3 rigtest.py"""
-import os, struct, subprocess, sys, time
+import os, shutil, struct, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 RIGN = os.environ.get('UPTERM_RIG', '16')
 RIGDIR = '/Users/spot/Code/UP-Term/vtcon/tools/rig'
@@ -271,6 +271,20 @@ def saturated(im):
             o = x * step; r, g, b = ln[o + ri], ln[o + gi], ln[o + bi]
             if max(r, g, b) - min(r, g, b) > 140 and max(r, g, b) > 200: rows.setdefault(y, set()).add((r, g, b)); saturated.xs.setdefault(y, []).append(x)
     return rows
+def bands(xs, skip, gap=8):
+    # one entry per separate saturated band: (x0, x1, first row, last row, row count); x runs split at gaps > `gap` px
+    cols = sorted({x for y, v in xs.items() if y not in skip for x in v}); out = []
+    for x in cols:
+        if out and x - out[-1][1] <= gap: out[-1][1] = x
+        else: out.append([x, x])
+    return [(a, b, min(ys), max(ys), len(ys)) for a, b in out
+            for ys in [[y for y, v in xs.items() if y not in skip and any(a <= x <= b for x in v)]]]
+def band_report(xs, skip):
+    return '; '.join('band x %d..%d rows %d..%d (%d)' % b for b in bands(xs, skip))
+def keep_fail(xs, skip):
+    # keep the capture the check read: a second band was gone before anyone saw its rows (22/24 run)
+    keep = os.path.join(HERE, 'rigtest-rb1-fail.bmp'); shutil.copy(os.path.join(SHOTS, 'rb1.bmp'), keep)
+    say('  bands in %s: %s' % (keep, band_report(xs, skip)))
 box = open_window('HappyTest2')
 base = saturated(capture('base'))
 ami.req(0x08, bytes([4]) + b'XXXXXXXX'); time.sleep(1)   # text right up to the cursor: a spill shows on its pixels
@@ -290,11 +304,13 @@ verdict('rainbow distinct per line', len(c1) >= 4, '%d colours, rows sample %s, 
 # the backdrop is drawn in the same pen as the cursor: the copper colour must not leave the cursor columns
 # (one text cell is 32 host pixels; the copper window is 2 cells, the cursor 1)
 verdict('rainbow confined to cursor', bool(x1) and max(x1) - min(x1) < 72, 'saturated host x %s..%s on %d rows' % (min(x1, default=None), max(x1, default=None), len([y for y in r1 if y not in base])))
+if not results['rainbow confined to cursor']: keep_fail(xs1, base)
 # copper spill (HC-COPPER-SPILL, 72498b1): per row the copper colour starts at the cursor's left edge and spans one
 # cell (32 host px), never the 3 lores / 7 hires px before it
 ext = {y: (min(v), max(v)) for y, v in xs1.items() if y not in base}
 verdict('no copper spill left of cursor', bool(ext) and len(set(a for a, b in ext.values())) == 1 and all(24 <= b - a + 1 <= 34 for a, b in ext.values()),
         'row extents (left, right) %s' % sorted(set(ext.values())))
+if not results['no copper spill left of cursor']: keep_fail(xs1, base)
 # per row, not as a set: BARS=SCROLL moves a whole wheel turn by whole lines, so the set of colours can stay the same
 m1 = {y: v for y, v in r1.items() if y not in base}; m2 = {y: v for y, v in r2.items() if y not in base}
 moved = sum(1 for y in m1 if y in m2 and m1[y] != m2[y])

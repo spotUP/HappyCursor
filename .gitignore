@@ -13,3 +13,4 @@ test/prefs_test
 HappyCursorPrefs
 test/hk2_test
 test/colnear_test
+rigtest-*.bmp
