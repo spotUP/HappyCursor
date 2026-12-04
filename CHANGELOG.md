@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.1 - 2026-12-04
 
 - `ENV:HappyCursor.prefs` is read only at the first start. A rerun changes the options typed and nothing else (before, every rerun put the whole prefs line into the running copy first). Save and Use in HappyCursorPrefs hand their line to the running copy themselves.
 - `EXCLUDE`: a list entry with a path (`C:More`) matches by its file name; a Shell back at its prompt is no longer taken for the last command it ran; a new console of an excluded program no longer shows the cursor for its first frames.

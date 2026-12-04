@@ -49,7 +49,7 @@
 #include "include/happycursor.h"
 
 #define PORTNAME HC_PORTNAME
-const char verstr[] = "$VER: HappyCursor 1.1 (29.11.2026)";
+const char verstr[] = "$VER: HappyCursor 1.1 (04.12.2026)";
 #define MAXUNITS 32
 enum { BLOCK = 1, LINE, UNDERLINE };
 enum { BARS_SCROLL, BARS_JUMP };
