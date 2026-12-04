@@ -1582,12 +1582,18 @@ static void sgPoll(struct Window *act)
             bw = g->Width + (g->Flags & GFLG_RELWIDTH ? pw : 0);
             bh = g->Height + (g->Flags & GFLG_RELHEIGHT ? ph : 0);
             /* strgclass keeps a StringInfo in SpecialInfo too: its positions where OM_GET does not answer */
-            if ((si = (struct StringInfo *)g->SpecialInfo)) { pos = si->BufferPos; disp = si->DispPos; }
+            if ((si = (struct StringInfo *)g->SpecialInfo) != NULL) { pos = si->BufferPos; disp = si->DispPos; }
             if (kind == 1 && si) {
                 buf = si->Buffer; n = si->NumChars;
                 just = g->Activation & GACT_STRINGCENTER ? HCJ_CENTER : g->Activation & GACT_STRINGRIGHT ? HCJ_RIGHT : HCJ_LEFT;
-                if (((g->Flags & GFLG_STRINGEXTEND) || (g->Activation & GACT_STRINGEXTEND)) && si->Extension) {
-                    font = si->Extension->Font; fg = si->Extension->ActivePens[0]; bg = si->Extension->ActivePens[1];
+            }
+            /* strgclass always edits through a StringExtend: its STRINGA_Font and pens. Without it our cell sat in the
+               window font beside Intuition's cursor in the DOpus path field (8x8 at x 80, Intuition's 6x11 at x 54, SW-7c).
+               Pens only when they differ: an unset pair would paint the clean cell's text invisible */
+            if (si && si->Extension && (kind == 2 || (g->Flags & GFLG_STRINGEXTEND) || (g->Activation & GACT_STRINGEXTEND))) {
+                font = si->Extension->Font;
+                if (kind == 1 || si->Extension->ActivePens[0] != si->Extension->ActivePens[1]) {
+                    fg = si->Extension->ActivePens[0]; bg = si->Extension->ActivePens[1];
                 }
             }
         }
