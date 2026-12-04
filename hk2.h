@@ -7,13 +7,14 @@
 
 enum { HK2_NONE, HK2_SHOW, HK2_HIDE };
 
-/* the gate's size test (cheap, runs in the patch): not COMPLEMENT, one font high, one or two glyphs wide.
-   The minimum width keeps out the DOpus lister's 1-pixel font-high JAM2 fills (144 false hits/min, SW-9a) */
-static int hk2Size(UBYTE mode, LONG w, LONG h, WORD fx, WORD fy)
+/* the gate's test (cheap, runs in the patch): not COMPLEMENT, not in the background pen, one font high, 2 px to
+   two glyphs wide. The 2 px floor keeps out the DOpus lister's 1-pixel font-high JAM2 fills (144 false hits/min,
+   SW-9a) yet takes TextEditor's 2-3 px cursor on a narrow glyph. A fill with FgPen == BgPen is an erase:
+   TextEditor clears the old cell (JAM1, pen 0 = BgPen 0) in the same frame it draws the cursor (JAM2 pen 2),
+   and counting both made every move a two-candidate frame (rig 32 RTG, SW-9c-fix 2026-12-04) */
+static int hk2Size(UBYTE mode, UBYTE fg, UBYTE bg, LONG w, LONG h, WORD fx, WORD fy)
 {
-    WORD min = fx >> 1;
-    if (min < 2) min = 2;
-    return !(mode & COMPLEMENT) && h == fy && w >= min && w <= fx + fx;
+    return !(mode & COMPLEMENT) && fg != bg && h == fy && w >= 2 && w <= fx + fx;
 }
 
 /* a cell (cx, cy, cw, ch) drawn into an offscreen bitmap, then the blit of (sx, sy, bw, bh) from it to (dx, dy):

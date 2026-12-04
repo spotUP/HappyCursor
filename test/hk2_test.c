@@ -16,14 +16,20 @@ int main(void)
     int i;
 
     /* gate: BetterString 6x11 JAM1 in a 6x11 font; TextEditor 5..8 x 11 */
-    CHECK(hk2Size(JAM1, 6, 11, 6, 11));
-    CHECK(hk2Size(JAM2, 5, 11, 6, 11) && hk2Size(JAM1, 8, 11, 6, 11));
-    CHECK(!hk2Size(COMPLEMENT, 6, 11, 6, 11));          /* K1 / Intuition gadgets: not K2 */
-    CHECK(!hk2Size(JAM2, 1, 11, 6, 11));                /* DOpus lister column fill */
-    CHECK(!hk2Size(JAM2, 1, 8, 2, 8));                  /* width floor 2 px even for a 2-px-wide font */
-    CHECK(!hk2Size(JAM2, 2, 11, 6, 11) && hk2Size(JAM2, 3, 11, 6, 11));   /* tf_XSize / 2 */
-    CHECK(!hk2Size(JAM1, 13, 11, 6, 11) && hk2Size(JAM1, 12, 11, 6, 11)); /* two glyphs at most */
-    CHECK(!hk2Size(JAM1, 6, 10, 6, 11) && !hk2Size(JAM1, 396, 11, 6, 11));   /* not font high; the field blit */
+    CHECK(hk2Size(JAM1, 2, 0, 6, 11, 6, 11));
+    CHECK(hk2Size(JAM2, 2, 0, 5, 11, 6, 11) && hk2Size(JAM1, 2, 0, 8, 11, 6, 11));
+    CHECK(!hk2Size(COMPLEMENT, 2, 0, 6, 11, 6, 11));          /* K1 / Intuition gadgets: not K2 */
+    CHECK(!hk2Size(JAM2, 2, 0, 1, 11, 6, 11));                /* DOpus lister column fill */
+    CHECK(!hk2Size(JAM2, 2, 0, 1, 8, 2, 8));                  /* width floor 2 px even for a 2-px-wide font */
+    CHECK(hk2Size(JAM2, 2, 0, 2, 11, 6, 11) && hk2Size(JAM2, 2, 0, 3, 11, 6, 11));   /* TextEditor's 2 px cursor on a narrow glyph */
+    CHECK(!hk2Size(JAM1, 0, 0, 7, 11, 6, 11) && !hk2Size(JAM2, 0, 0, 9, 11, 6, 11));   /* TextEditor's erase of the old cell (FgPen == BgPen) */
+    {   /* TextEditor move: erase 9x11 + cursor 3x11 in one frame is one candidate, so two moves confirm */
+        struct Hk2Cls t = {0, 0, 0}; int n;
+        n = hk2Size(JAM1, 0, 0, 9, 11, 6, 11) + hk2Size(JAM2, 2, 0, 3, 11, 6, 11); CHECK(hk2Frame(&t, n, 11, 0, 10) == HK2_NONE);
+        n = hk2Size(JAM1, 0, 0, 7, 11, 6, 11) + hk2Size(JAM2, 2, 0, 6, 11, 6, 11); CHECK(hk2Frame(&t, n, 11, 0, 20) == HK2_SHOW);
+    }
+    CHECK(!hk2Size(JAM1, 2, 0, 13, 11, 6, 11) && hk2Size(JAM1, 2, 0, 12, 11, 6, 11)); /* two glyphs at most */
+    CHECK(!hk2Size(JAM1, 2, 0, 6, 10, 6, 11) && !hk2Size(JAM1, 2, 0, 396, 11, 6, 11));   /* not font high; the field blit */
 
     /* BetterString: 6x11 fill at (30,0) offscreen, then 396x11 from (0,0) to window (12,40) */
     CHECK(hk2Map(30, 0, 6, 11, 0, 0, 12, 40, 396, 11, &x, &y) && x == 42 && y == 40);
@@ -52,7 +58,7 @@ int main(void)
     CHECK(hk2Frame(&c, 1, 11, 0, 230) == HK2_SHOW);
 
     /* DOpus lister noise: 144 1-px fills a minute never pass the gate, so never reach the classifier */
-    for (c.hits = 0, i = 0; i < 144; i++) if (hk2Size(JAM2, 1, 11, 6, 11)) hk2Frame(&c, 1, 11, 0, (ULONG)i);
+    for (c.hits = 0, i = 0; i < 144; i++) if (hk2Size(JAM2, 2, 0, 1, 11, 6, 11)) hk2Frame(&c, 1, 11, 0, (ULONG)i);
     CHECK(c.hits == 0);
 
     if (bad) { printf("hk2_test: %d failed\n", bad); return 1; }

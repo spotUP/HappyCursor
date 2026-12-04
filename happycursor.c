@@ -913,13 +913,17 @@ static int edRectFill(struct RastPort *rp, LONG x0, LONG y0, LONG x1, LONG y1)
     struct Window *act;
     WORD w = (WORD)(x1 - x0 + 1), h = (WORD)(y1 - y0 + 1);
     if (!cfg.editors || inPatch != 1 || !rp->Font || FindTask(NULL) == mainTask) return 0;
-    if (!hk2Size(rp->DrawMode, w, h, rp->Font->tf_XSize, rp->Font->tf_YSize)) {
-        if (l && l == edL && !(rp->DrawMode & COMPLEMENT) && hk2Hit(edX, edY, edW, edH, (WORD)x0, (WORD)y0, w, h)) edCov = 1;
+    if (!hk2Size(rp->DrawMode, rp->FgPen, rp->BgPen, w, h, rp->Font->tf_XSize, rp->Font->tf_YSize)) {
+        /* a foreign draw over our cell, or another cursor (Intuition's string gadget, a COMPLEMENT cell) in the
+           window: the object left. BetterString does not redraw when a plain string gadget takes the input, so
+           that cursor is the only sign (rig 32 RTG, SW-9c-fix 2026-12-04) */
+        if (l && l == edL && ((rp->DrawMode & COMPLEMENT) ? w < 64 && h < 64 : hk2Hit(edX, edY, edW, edH, (WORD)x0, (WORD)y0, w, h))) edCov = 1;
         return 0;
     }
     if (l) {   /* direct: only into the active window */
         if (!(act = IntuitionBase->ActiveWindow) || l != act->WLayer) return 0;
-        Disable(); if (edN < 255) edN++; edCl = l; edCb = NULL; edCx = (WORD)x0; edCy = (WORD)y0; edCw = w; edCh = h; Enable();
+        /* the same cell filled twice in a frame (TextEditor at a click) is one candidate */
+        Disable(); if (edN < 255 && !(edN && edCl == l && !edCb && edCx == (WORD)x0 && edCy == (WORD)y0 && edCw == w && edCh == h)) edN++; edCl = l; edCb = NULL; edCx = (WORD)x0; edCy = (WORD)y0; edCw = w; edCh = h; Enable();
         if (l != edL || edBm || h != edH) return 0;
         if (AttemptSemaphore(&sem)) { edNow(l, (WORD)x0, (WORD)y0, w); ReleaseSemaphore(&sem); }
         return 1;
