@@ -913,7 +913,8 @@ static int edRectFill(struct RastPort *rp, LONG x0, LONG y0, LONG x1, LONG y1)
     struct Window *act;
     WORD w = (WORD)(x1 - x0 + 1), h = (WORD)(y1 - y0 + 1);
     if (!cfg.editors || inPatch != 1 || !rp->Font || FindTask(NULL) == mainTask) return 0;
-    if (!hk2Size(rp->DrawMode, rp->FgPen, rp->BgPen, w, h, rp->Font->tf_XSize, rp->Font->tf_YSize)) {
+    /* erase test on window fills only: BetterString's offscreen RastPort pens are not the window's (rig 32, unverified cause) */
+    if (!hk2Size(rp->DrawMode, rp->FgPen, l ? rp->BgPen : (UBYTE)~rp->FgPen, w, h, rp->Font->tf_XSize, rp->Font->tf_YSize)) {
         /* a foreign draw over our cell, or another cursor (Intuition's string gadget, a COMPLEMENT cell) in the
            window: the object left. BetterString does not redraw when a plain string gadget takes the input, so
            that cursor is the only sign (rig 32 RTG, SW-9c-fix 2026-12-04) */
