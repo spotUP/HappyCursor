@@ -232,6 +232,7 @@ int main(void)
     /* a list entry with a path counts by its file part */
     CHECK(hcExcluded("C:More, Work:Tools/CED", "more", -1) && hcExcluded("C:More,Work:Tools/CED", "SYS:Utilities/ced", -1));
     CHECK(!hcExcluded("C:More", "C", -1) && !hcExcluded("C:", "C", -1) && !hcExcluded("More/x", "More", -1));
+    CHECK(hcEdFits(-10, 100) && hcEdFits(100, 100) && !hcEdFits(99, 100));   /* a copy with editors sets ln_Pri < 0 */
     printf(bad ? "[ERROR] %d API checks failed\n" : "[OK] API message checks\n", bad);
     return bad != 0;
 }
