@@ -154,6 +154,11 @@ static struct Screen *rbScr;
 static WORD rbOff, rbK;   /* bars offset in lines; BARS_SCROLL ping-pong phase 0..127 */
 static WORD rbPen = -1, rbShift, rbCount, rbY0 = -1, rbY1, rbBc3, rbH, rbPad;   /* rbH: wait column, rbPad: extra moves for a wide cursor */
 static UBYTE rbExcl;                /* rbPen is ours alone (ObtainPen); else it is the screen's own pen */
+/* the screen rbAcquire last refused (RTG, no free pen): its cells are drawn plain, and that is no move out of the
+   rainbow. Before, the main loop erased such a cell every frame and the patches never drew it, so CygnusEd's own
+   cursor showed after a typed character with EDITORS=ON RAINBOW on RTG (SW-9b-2a, rig 32, 2026-12-04) */
+static struct Screen *rbNo;
+#define RBWAIT(scr) (cfg.rainbow && rbScr != (scr) && rbNo != (scr))   /* the patch leaves the draw to the main loop */
 static LONG rbAcc;                  /* rbSteps: hop-scaled ticks toward the next step */
 static WORD jt;                     /* JUMP phase, ticks into the hop */
 static struct UCopList *rbList;
@@ -821,7 +826,7 @@ static void follow(struct Layer *l, WORD x, WORD y, WORD w, WORD h)
         sgPoll(act);
         if ((r = apiFind(NULL, &sgOwner, 0)) && r->appOn) {
             r->hold = cfg.on; r->typed = STILLHOLD;
-            if (!cfg.rainbow || rbScr == act->WScreen) { noCop = 1; draw(r, 1); noCop = 0; }
+            if (!RBWAIT(act->WScreen)) { noCop = 1; draw(r, 1); noCop = 0; }
         }
         return;
     }
@@ -834,7 +839,7 @@ static void follow(struct Layer *l, WORD x, WORD y, WORD w, WORD h)
         r->gx = x; r->gy = y; r->away = 0; r->off = 0; r->hold = cfg.on; r->typed = STILLHOLD;
     }
     /* our cell: the app's cursor went off under ours, and draw() takes ours away until that cursor is back */
-    if (!cfg.rainbow || !active || rbScr == r->win->WScreen) { noCop = 1; draw(r, active); noCop = 0; }
+    if (!active || !RBWAIT(r->win->WScreen)) { noCop = 1; draw(r, active); noCop = 0; }
 }
 
 /* A pen cell's saved pixels hold the screen as it would be without us. An app's COMPLEMENT RectFill over a drawn box
@@ -889,7 +894,7 @@ static void newRectFill(__reg("a1") struct RastPort *rp, __reg("d0") LONG x0, __
                     /* no wait under the app's layer lock: without sem the main loop draws ours at its next frame */
                     if (AttemptSemaphore(&sem)) {
                         WORD active = r->win == IntuitionBase->ActiveWindow;
-                        if (!cfg.rainbow || !active || rbScr == r->win->WScreen) { noCop = 1; draw(r, active); noCop = 0; }
+                        if (!active || !RBWAIT(r->win->WScreen)) { noCop = 1; draw(r, active); noCop = 0; }
                         ReleaseSemaphore(&sem);
                     }
                 }
@@ -957,7 +962,7 @@ static void newBeginIO(__reg("a1") struct IORequest *io, __reg("a6") struct Devi
             /* Draw again now: before, the cursor stayed erased until the next frame, so held keys and key repeat
                (backspace too) showed it missing on every write and it flickered. A first rainbow on a new screen
                needs RethinkDisplay: the main loop does that */
-            if (!r->conShown && (!cfg.rainbow || !active || rbScr == w->WScreen)) { noCop = 1; draw(r, active); noCop = 0; }
+            if (!r->conShown && (!active || !RBWAIT(w->WScreen))) { noCop = 1; draw(r, active); noCop = 0; }
         }
         ReleaseSemaphore(&sem);
     } else
@@ -1115,13 +1120,13 @@ static WORD rbAcquire(struct Screen *scr, WORD bg)
     if (rbScr == scr && rbExcl) return rbPen;
     if (rbScr != scr) {
         rbRemove();
-        if (!(GetBitMapAttr(scr->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD)) return -1;   /* RTG */
+        if (!(GetBitMapAttr(scr->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD)) { rbNo = scr; return -1; }   /* RTG */
         /* pens 1-31: plain COLORxx registers, no AGA bank switch. From 31 down the first pen taken was
            beyond a 16-colour screen and no rainbow ever showed (rig 16, 2026-11-26) */
         for (p = (n > 32 ? 32 : n) - 1; p >= 1; p--)
             if (ObtainPen(scr->ViewPort.ColorMap, p, 0, 0, 0, PEN_EXCLUSIVE) == p) break;
-        if (p < 1 && n > 32) return -1;
-        rbScr = scr; rbExcl = p >= 1; rbPen = p;
+        if (p < 1 && n > 32) { rbNo = scr; return -1; }
+        rbNo = NULL; rbScr = scr; rbExcl = p >= 1; rbPen = p;
         rbBc3 = isAGA() ? bplcon3(&scr->ViewPort) : 0;
     }
     if (!rbExcl && rbPen != ((n - 1) ^ bg)) { rbPen = (n - 1) ^ bg; rbY0 = -1; }   /* new pen: new list */
@@ -1799,6 +1804,7 @@ static void run(void)
         }
         for (r = recs; r < recs + MAXUNITS; r++) {
             WORD active, want;
+            struct Window *rw;
             if (!r->unit) continue;
             if (r->ex) {   /* EXCLUDE: ours goes, the console's own cursor comes back (as at quit) */
                 erase(r);
@@ -1806,13 +1812,14 @@ static void run(void)
                 continue;
             }
             if (!r->api && r->appOn && r->conShown && !r->pstate) { conWrite(r, "\x9b" "0 p", 4); r->conShown = 0; }
-            active = (r->api ? r->win : ((struct ConUnit *)r->unit)->cu_Window) == act;
+            rw = r->api ? r->win : ((struct ConUnit *)r->unit)->cu_Window;
+            active = rw == act;
             want = r->appOn && !r->conShown && (!active || r->hold > 0 || phaseOn || cfg.jump);   /* a hop is motion enough: no blink */
             /* an app that keeps its own cursor (CygnusEd) would show it in our off phase: there the cell stays
                drawn, as the mask */
             r->off = !want && r->api && r->own && r->appOn;
             if (r->hold > 0) r->hold -= d;
-            if (r->drawn && (r->rb != (active && cfg.rainbow))) erase(r);   /* moved in or out of rainbow */
+            if (r->drawn && r->rb != (active && cfg.rainbow && rbNo != rw->WScreen)) erase(r);   /* moved in or out of rainbow */
             if ((want || r->off) && (!r->drawn || cfg.jump || rbStale || r->live || r->own)) {   /* a jumping cursor is redrawn when its shape moves */
                 draw(r, active);
                 if (fbWarn && !r->api) { fbWarn = 0; if (!cfg.quiet) colorWarn(r); }
