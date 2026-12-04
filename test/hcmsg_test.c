@@ -118,6 +118,8 @@ int main(void)
     /* SW-8d: a running copy's Cfg size from its port's ln_Pri; 0 = older copy with v1.0's 30 bytes */
     CHECK(hcCfgFits(0, 30, 30) && !hcCfgFits(0, 30, 32) && !hcCfgFits(0, 30, 34));
     CHECK(hcCfgFits(34, 30, 34) && hcCfgFits(34, 30, 32) && !hcCfgFits(32, 30, 34));
+    /* EDITORS: ln_Pri -106 (new copy), 0 and +106 (v1.0, v1.1) against our own 236 */
+    CHECK(hcEdFits(-106, 236) && hcEdFits(236, 236) && !hcEdFits(0, 236) && !hcEdFits(106, 236));
     {   /* console handler processes learn() may ask (SW-4b) */
         char kc[2][32] = { "KCON", "KRAW" };
         CHECK(hcKingCon((const UBYTE *)"L:KingCON-handler", 17) && hcKingCon((const UBYTE *)"kingcon-handler", 15));

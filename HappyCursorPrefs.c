@@ -103,6 +103,7 @@ static LONG readLine(char *line, LONG n)
         if (a[20]) { WORD g = gradParse((const UBYTE *)a[20], P.grad); P.ngrad = g < 0 ? 0 : g; r |= 2; }
         if (a[21]) P.api = (((char *)a[21])[1] | 32) == 'n';
         if ((s = (const char *)a[22]) != NULL && strlen(s) < HC_EXCLMAX) { memset(P.excl, 0, sizeof(P.excl)); strcpy(P.excl, s); }
+        if (a[23]) P.editors = (((char *)a[23])[1] | 32) == 'n';
         FreeArgs(rd);
         r |= 1;
     }
@@ -506,7 +507,7 @@ static void applyPreset(LONG f, LONG i)
     collect();
     keep = P;
     if (f == 0) {   /* QUIET and the Programs page are not part of a look */
-        P = hcDefaults, P.quiet = keep.quiet, P.gadgets = keep.gadgets, P.api = keep.api;
+        P = hcDefaults, P.quiet = keep.quiet, P.gadgets = keep.gadgets, P.api = keep.api, P.editors = keep.editors;
         memcpy(P.excl, keep.excl, sizeof(P.excl));
     }
     if (!(r = readLine(line, n))) return;
