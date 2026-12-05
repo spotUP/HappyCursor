@@ -24,5 +24,5 @@ test:
 UPMCC ?= $(HOME)/Code/MusicPlayer/third_party/up-mcc
 AGCC ?= $(HOME)/opt/amiga/bin/m68k-amigaos-gcc
 HappyCursorPrefs: HappyCursorPrefs.c grad.h hcprefs.h hcpresets.h rbwait.h lead.h copgeo.h include/happycursor.h
-	$(AGCC) -m68020 -mcrt=nix20 -fomit-frame-pointer -O2 -Wall -I$(UPMCC)/include -o $@ HappyCursorPrefs.c -lmui -lamiga
+	$(AGCC) -m68020 -mcrt=nix20 -fomit-frame-pointer -Os -Wall -I$(UPMCC)/include -o $@ HappyCursorPrefs.c -lmui -lamiga
 .PHONY: clean test
