@@ -28,6 +28,14 @@ int main(void)
         n = hk2Size(JAM1, 0, 0, 9, 11, 6, 11) + hk2Size(JAM2, 2, 0, 3, 11, 6, 11); CHECK(hk2Frame(&t, n, 11, 0, 10) == HK2_NONE);
         n = hk2Size(JAM1, 0, 0, 7, 11, 6, 11) + hk2Size(JAM2, 2, 0, 6, 11, 6, 11); CHECK(hk2Frame(&t, n, 11, 0, 20) == HK2_SHOW);
     }
+    {   /* TextEditor -> BetterString click: te repaints its confirmed cell (39,60 3x11) in the frame bs blits its first
+           cursor (31,40 5x11); the repaint is no candidate, so bs shows at once (SW-9d) */
+        struct Hk2Cls t = {0, 0, 0}; int n;
+        CHECK(hk2Frame(&t, 1, 11, 0, 10) == HK2_NONE && hk2Frame(&t, 1, 11, 0, 20) == HK2_SHOW);   /* te confirmed */
+        n = !hk2Same(39, 60, 3, 11, 39, 60, 3, 11) + 1;
+        CHECK(n == 1 && hk2Frame(&t, n, 11, 0, 30) == HK2_SHOW);
+        CHECK(!hk2Same(42, 60, 2, 11, 39, 60, 3, 11) && !hk2Same(39, 60, 2, 11, 39, 60, 3, 11));   /* a move is a candidate */
+    }
     CHECK(!hk2Size(JAM1, 2, 0, 13, 11, 6, 11) && hk2Size(JAM1, 2, 0, 12, 11, 6, 11)); /* two glyphs at most */
     CHECK(!hk2Size(JAM1, 2, 0, 6, 10, 6, 11) && !hk2Size(JAM1, 2, 0, 396, 11, 6, 11));   /* not font high; the field blit */
 

@@ -26,6 +26,12 @@ static int hk2Map(WORD cx, WORD cy, WORD cw, WORD ch, WORD sx, WORD sy, WORD dx,
     return 1;
 }
 
+/* are the rects (x, y, w, h) and (a, b, c, d) the same cell? */
+static int hk2Same(WORD x, WORD y, WORD w, WORD h, WORD a, WORD b, WORD c, WORD d)
+{
+    return x == a && y == b && w == c && h == d;
+}
+
 /* do the rects (x, y, w, h) and (a, b, c, d) overlap? */
 static int hk2Hit(WORD x, WORD y, WORD w, WORD h, WORD a, WORD b, WORD c, WORD d)
 {

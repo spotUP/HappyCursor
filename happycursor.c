@@ -923,8 +923,15 @@ static int edRectFill(struct RastPort *rp, LONG x0, LONG y0, LONG x1, LONG y1)
     }
     if (l) {   /* direct: only into the active window */
         if (!(act = IntuitionBase->ActiveWindow) || l != act->WLayer) return 0;
-        /* the same cell filled twice in a frame (TextEditor at a click) is one candidate */
-        Disable(); if (edN < 255 && !(edN && edCl == l && !edCb && edCx == (WORD)x0 && edCy == (WORD)y0 && edCw == w && edCh == h)) edN++; edCl = l; edCb = NULL; edCx = (WORD)x0; edCy = (WORD)y0; edCw = w; edCh = h; Enable();
+        /* the same cell filled twice in a frame (TextEditor at a click) is one candidate. A repaint of the confirmed
+           cell is none: TextEditor repaints it in the frame a click moves the input to BetterString, and with
+           BetterString's first cursor that made two candidates, which reset the hits (SW-9d, rig 32 2026-12-05) */
+        Disable();
+        if (!(l == edL && !edBm && hk2Same((WORD)x0, (WORD)y0, w, h, edX, edY, edW, edH))) {
+            if (edN < 255 && !(edN && edCl == l && !edCb && hk2Same((WORD)x0, (WORD)y0, w, h, edCx, edCy, edCw, edCh))) edN++;
+            edCl = l; edCb = NULL; edCx = (WORD)x0; edCy = (WORD)y0; edCw = w; edCh = h;
+        }
+        Enable();
         if (l != edL || edBm || h != edH) return 0;
         if (AttemptSemaphore(&sem)) { edNow(l, (WORD)x0, (WORD)y0, w); ReleaseSemaphore(&sem); }
         return 1;
