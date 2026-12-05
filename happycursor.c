@@ -355,10 +355,10 @@ static LONG toCfg(LONG *a, struct Cfg *c)
 static struct RDArgs *cliSrc;
 static struct RDArgs *readCli(LONG *a)
 {
-    static char line[600];
-    LONG n = hcBareExclude((const char *)GetArgStr(), line, sizeof line);
+    /* pline is free here: readPrefs fills it later, and ReadArgs copies its strings out of the source */
+    LONG n = hcBareExclude((const char *)GetArgStr(), (char *)pline, sizeof pline);
     if (!n || !(cliSrc = AllocDosObject(DOS_RDARGS, NULL))) return ReadArgs(HC_TEMPLATE, a, NULL);
-    cliSrc->RDA_Source.CS_Buffer = (UBYTE *)line, cliSrc->RDA_Source.CS_Length = n, cliSrc->RDA_Flags |= RDAF_NOPROMPT;
+    cliSrc->RDA_Source.CS_Buffer = pline, cliSrc->RDA_Source.CS_Length = n, cliSrc->RDA_Flags |= RDAF_NOPROMPT;
     return ReadArgs(HC_TEMPLATE, a, cliSrc);
 }
 
