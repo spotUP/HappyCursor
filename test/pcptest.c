@@ -1,6 +1,6 @@
-/* copied unchanged from spotUP/SuperType tests/pcptest.c at commit e2188e9: the one registry writer, edit it there and copy it again */
+/* copied unchanged from spotUP/SuperType tests/pcptest.c at commit a65b389: the one registry writer, edit it there and copy it again */
 /* pcptest.c -- host test of piccopper's pure part (pcpGrab, pcpValid, pcpMerge, pcpDiff, pcpJoin): the merge rule
-   of plan 11.8 on small fragments, v2's h ordering and AGA low nibbles; build and run with `make pcptest` */
+   of plan 11.8 on small fragments, v2's h ordering and AGA low nibbles, v4's PCP_REST put-back; build and run with `make pcptest` */
 #include <stdio.h>
 #include <string.h>
 #define PCP_HOST
@@ -230,15 +230,42 @@ int main(void)
         check(n == 2 && out[1].lo == 0, "24-bit base: 12-bit stock as before");
     }
 
+    /* v4 G6: Happy Cursor's screen-pen put-back (PCP_REST) on a pen Super Type's rainbow colours line-wide gives the
+       rainbow's colour back right of the cursor, not stock; alone it is the base (24-bit on AGA) */
+    {   static UWORD slo[32];
+        struct PcpEnt st[] = { { 15, 0, 0x182, 0x234, PCP_LO | 0x567 }, { 16, 0, 0x182, 0x345, 0 }, { 17, 0, 0x182, 0x456, 0 } };
+        struct PcpEnt rest[] = { { 15, 0x50, 0x182, 0xf0f, 0 }, { 15, 0x58, 0x182, 0, PCP_REST },
+                                 { 16, 0x50, 0x182, 0x0ff, 0 }, { 16, 0x58, 0x182, 0, PCP_REST } };
+        LONG j;
+        f[0].e = st; f[0].n = 3; f[1].e = rest; f[1].n = 4;
+        n = pcpMerge(f, 2, stock, NULL, 1, out, 64);
+        k = idx(out, n, 15, 0x58, 0x182); ok = idx(out, n, 16, 0x58, 0x182);
+        check(pcpValid(rest, 4) && k >= 0 && out[k].val == 0x234 && out[k].lo == (PCP_LO | 0x567) && ok >= 0
+              && out[ok].val == 0x345 && out[ok].lo == 0, "G6: put-back right of the cursor is the line's merged colour, not stock");
+        check(out[idx(out, n, 15, 0x50, 0x182)].val == 0xf0f && at(out, n, 17, 0x182) == 0x456 && at(out, n, 18, 0x182) == stock[1]
+              && sorted(out, n), "G6: cursor colour kept, the other lines and the base after them as before");
+        for (ok = 1, j = 0; j < n; j++) if (out[j].lo == PCP_REST) ok = 0;
+        check(ok, "G6: PCP_REST never reaches the merged table");
+        n = pcpMerge(f, 2, stock, NULL, 0, out, 64);
+        k = idx(out, n, 15, 0x58, 0x182);
+        check(k >= 0 && out[k].val == 0x234 && out[k].lo == 0, "G6: off AGA the merged colour without lo");
+        f[0] = f[1]; slo[1] = PCP_LO | 0x0b0;
+        n = pcpMerge(f, 1, stock, slo, 1, out, 64);
+        k = idx(out, n, 15, 0x58, 0x182);
+        check(k >= 0 && out[k].val == stock[1] && out[k].lo == (PCP_LO | 0x0b0), "G6: put-back alone is the base, 24-bit on AGA");
+        rest[1].h = 0; check(!pcpValid(&rest[1], 1), "G6: PCP_REST at h 0 refused");
+        rest[1].h = 0x58; rest[1].lo = PCP_REST | 1; check(!pcpValid(rest, 4), "G6: PCP_REST with other bits refused");
+    }
+
     /* v2 G5: a NULL UCopIns is reclaimable, a foreign list is not */
     check(pcpOurs((void *)0, &s[0]) && pcpOurs(&s[0], &s[0]) && pcpOurs((void *)0, (void *)0) && !pcpOurs(&s[1], &s[0])
           && !pcpOurs(&s[1], (void *)0), "NULL UCopIns reclaimed, foreign list yields");
 
     /* v2 join: a version 1 registry or another ViewPort is refused, our own version joins */
     memset(s, 0, sizeof(s));
-    check(pcpJoin(1, &s[0], &s[0], s) == -1 && pcpJoin(PCP_VERSION, &s[0], &s[1], s) == -1
+    check(pcpJoin(1, &s[0], &s[0], s) == -1 && pcpJoin(3, &s[0], &s[0], s) == -1 && pcpJoin(PCP_VERSION, &s[0], &s[1], s) == -1
           && pcpJoin(PCP_VERSION, (void *)0, &s[0], s) == -1 && pcpJoin(PCP_VERSION, &s[0], &s[0], s) == 0,
-          "join: version 1, other or dropped ViewPort refused");
+          "join: version 1 or 3, other or dropped ViewPort refused");
 
     printf(fails ? "[FAIL] pcptest: %d failed\n" : "[OK] pcptest passed\n", fails);
     return fails != 0;

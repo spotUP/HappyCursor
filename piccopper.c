@@ -1,4 +1,4 @@
-/* copied unchanged from spotUP/SuperType piccopper.c at commit e2188e9: the one registry writer, edit it there and copy it again */
+/* copied unchanged from spotUP/SuperType piccopper.c at commit a65b389: the one registry writer, edit it there and copy it again */
 /* piccopper.c -- fragments to one user copper list, shared through the "UCopShare" registry (plan 11.3, 11.8).
  *  - a client takes one of 4 slots (pcpOpen) and states its colour as entries (line, h, register, value, AGA low
  *    nibbles) (pcpSet);
@@ -14,8 +14,9 @@
  * Slots are taken and given back under Forbid, so a client never waits on the semaphore of a registry that is
  * going away; fragments, lists and the table are touched only while holding the semaphore. No statics: Super
  * Type's command and its follower share this seglist and may be two clients.
- * shortcut: the base is 12-bit (GetRGB4) and an entry at h > 0 is put back by its own client, not by the merge
- * (a colour another fragment set earlier on that line is not restored). Strips (option D): entries on one line h
+ * An entry at h > 0 is put back by its own client: PCP_REST (version 4) has the merge write the line's h 0 colour
+ * there (another fragment's line-wide colour, else the base). shortcut: a colour another fragment set at h > 0
+ * earlier on that line is not restored (no client needs it; resolve per h if one does). Strips (option D): entries on one line h
  * PCP_MOVE apart get one WAIT and back-to-back MOVEs (pcpWait); the repeated strip rows are not shared (coprep).
  */
 #ifdef PCP_HOST
@@ -46,7 +47,7 @@ WORD pcpValid(const struct PcpEnt *e, LONG n)
     if (n < 0 || (n && !e)) return 0;
     for (i = 0; i < n; i++) {
         if (e[i].line < 0 || e[i].reg < 0x180 || e[i].reg > 0x1be || (e[i].reg & 1) || e[i].h > 0xe2) return 0;
-        if (e[i].lo && (e[i].lo & 0xf000) != PCP_LO) return 0;
+        if (e[i].lo == PCP_REST ? !e[i].h : e[i].lo && (e[i].lo & 0xf000) != PCP_LO) return 0;
         if (i && (e[i].line < e[i - 1].line || (e[i].line == e[i - 1].line && (e[i].h < e[i - 1].h
                   || (e[i].h == e[i - 1].h && e[i].reg <= e[i - 1].reg))))) return 0;
     }
@@ -73,8 +74,9 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
 {
     LONG i[PCP_SLOTS], o = 0;
     WORD nl[PCP_SLOTS], k, w, L, cl = -1;
-    ULONG m = 0, due = 0, g;
-    UWORD H, r;
+    ULONG m = 0, due = 0, g, z = 0;   /* z: the registers an entry set at h 0 of line cl, colour in zv/zl */
+    UWORD H, r, zv[32], zl[32];
+    const struct PcpEnt *a;
     if (nf > PCP_SLOTS) return -1;
     for (k = 0; k < nf; k++) { i[k] = 0; nl[k] = lines(&f[k]); }
 #define AT(k) (i[k] < f[k].n ? &f[k].e[i[k]] : (struct PcpEnt *)0)
@@ -86,7 +88,7 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
         if (L == 0x7fff) break;
         if (L != cl) {   /* a new line: m (what line cl set) is due for the base here, or on cl + 1 after a gap */
             if (m && cl + 1 < L) { BASE(cl + 1, m); m = 0; }
-            due = m; m = 0; cl = L;
+            due = m; m = 0; z = 0; cl = L;
         }
         if (due && H) { BASE(L, due); due = 0; }   /* nothing at h 0 on this line: the base comes first */
         g = 0;
@@ -95,8 +97,15 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
             for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg < r) r = AT(k)->reg;
             if (r == 0xffff) break;
             for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg == r && (w < 0 || nl[k] < nl[w])) w = k;
-            PUT(L, H, r, AT(w)->val, aga ? AT(w)->lo : 0);
-            g |= 1UL << ((r - 0x180) >> 1);
+            a = AT(w); k = (r - 0x180) >> 1;
+            if (a->lo == PCP_REST) {   /* h > 0 (pcpValid): the colour h 0 of this line gave the register */
+                if (z >> k & 1) PUT(L, H, r, zv[k], zl[k]);
+                else PUT(L, H, r, stock[k], aga && slo ? slo[k] : 0);
+            } else {
+                PUT(L, H, r, a->val, aga ? a->lo : 0);
+                if (!H) { z |= 1UL << k; zv[k] = a->val; zl[k] = aga ? a->lo : 0; }
+            }
+            g |= 1UL << k;
             for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg == r) i[k]++;
         }
         if (due) { BASE(L, due & ~g); due = 0; }   /* H == 0: what the last line set and h 0 here does not */

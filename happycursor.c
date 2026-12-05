@@ -1270,7 +1270,9 @@ static void rbCopper(WORD y0, WORD y1)
     /* the shared list (UCopShare, piccopper.c), so a Super Type picture or rainbow on this screen keeps its colours.
        Our own pen: one line-wide entry per row (h 0), AGA low nibbles as lo. The screen's pen: per field line an
        entry at the cursor's column and our own put-back rbPad + 1 moves later (4 colour clocks each, the own list's
-       move timing), 12-bit as the own list (a LOCT pair there would land after the cursor), the put-back 24-bit.
+       move timing), 12-bit as the own list (a LOCT pair there would land after the cursor). The put-back is
+       PCP_REST: the merge writes the line's h 0 colour there (Super Type's rainbow on this pen, else the 24-bit
+       stock), not stock over another client's colour (G6).
        A scroll step or hop changes values only: pcpSet pokes them in place (PCP_LIGHT), no RethinkDisplay per step.
        No slot (full, another ViewPort or version): our own list as before */
     if (!rbList && (rbSlot >= 0 || (rbSlot = pcpOpen(vp)) >= 0)) {
@@ -1290,7 +1292,7 @@ static void rbCopper(WORD y0, WORD y1)
             if (!rbExcl) {   /* at h > 0 the even row only: a second wait at a passed column runs late */
                 if ((lace && (y & 1) && y != y0) || rbH > 0xe2) continue;
                 RBENT(y & ~lace, rbH, hi, 0);
-                if (pb <= 0xe2) RBENT(y & ~lace, pb, sHi, aga ? PCP_LO | sLo : 0);   /* else the base, next line */
+                if (pb <= 0xe2) RBENT(y & ~lace, pb, 0, PCP_REST);   /* else the base, next line */
                 continue;
             }
             if (y == y0 && lace && (y & 1)) RBENT(y - 1, 0, hi, lo);

@@ -347,7 +347,7 @@ static void swCopper(struct Window *w, WORD y0, WORD y1, WORD lead)
         for (y = y0; y <= y1 && k + NSWATCH + 1 <= SWMAX; y += 1 + lace) {
             for (i = 0; i <= NSWATCH; i++) {
                 swEnt[k].line = y; swEnt[k].h = (UWORD)h[i]; swEnt[k].reg = (UWORD)(0x180 + 2 * swPen);
-                swEnt[k].val = i < NSWATCH ? hi[i] : sHi; swEnt[k].lo = i == NSWATCH && aga ? PCP_LO | sLo : 0;
+                swEnt[k].val = i < NSWATCH ? hi[i] : 0; swEnt[k].lo = i == NSWATCH ? PCP_REST : 0;   /* the line's h 0 colour back */
                 k++;
             }
         }
