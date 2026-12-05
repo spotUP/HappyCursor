@@ -35,6 +35,7 @@
 #include "hcpresets.h"
 #include "rbwait.h"
 #include "copgeo.h"
+#include "piccopper.h"
 
 struct Library *MUIMasterBase;
 
@@ -230,7 +231,8 @@ static LONG rowFn(struct Hook *h, Object *o, UP_ListCell *c)
    shortcut: the gap fits hires and lores; on super hires the colour can start up to 8 pixels inside a swatch. */
 static ULONG swCol[NSWATCH];
 static WORD swPen = -1;               /* >= 0: the copper shows the swatches in this pen */
-static struct UCopList *swList;
+static struct UCopList *swList;      /* our own list: only when no UCopShare slot (full, another ViewPort or version) */
+static WORD swSlot = -1;              /* our UCopShare slot (piccopper.c), -1 none */
 static struct Screen *swScr;
 static struct Window *swBad;          /* no usable pen in this window: nearest pens until the page or window changes */
 static UBYTE swWatch;                 /* the Gradient page shows on a native screen: poll, moves and depth changes send no input */
@@ -245,6 +247,7 @@ static void swPaint(LONG key)   /* every swatch in the key colour (>= 0), or eac
 static void swRemove(void)
 {
     struct UCopList *old = swList;
+    if (swSlot >= 0) { pcpClose(swSlot); swSlot = -1; }   /* the last client out puts the old UCopIns back */
     if (!old) return;
     Forbid(); if (swScr->ViewPort.UCopIns == old) swScr->ViewPort.UCopIns = NULL; Permit();   /* not ours any more: the rainbow cursor put its own there */
     RethinkDisplay();
@@ -301,15 +304,29 @@ static WORD swFind(struct Window *w, WORD y)
     return -1;
 }
 
+#define SWMAX 1024   /* entries of the shared fragment: NSWATCH + 1 per field line */
+static struct PcpEnt swEnt[SWMAX];
+
+/* a list on vp that is neither ours nor the registry's (a v2 registry merges ours in) */
+static int swForeign(struct ViewPort *vp)
+{
+    struct UCopShare *s;
+    int f;
+    Forbid();
+    s = (struct UCopShare *)FindPort(PCP_PORT);
+    f = vp->UCopIns && vp->UCopIns != swList && !(s && s->version == PCP_VERSION && s->vp == vp && s->list == vp->UCopIns);
+    Permit();
+    return f;
+}
+
 static void swCopper(struct Window *w, WORD y0, WORD y1, WORD lead)
 {
-    struct UCopList *ucl = AllocMem(sizeof(*ucl), MEMF_PUBLIC | MEMF_CLEAR), *old = swList;
+    struct UCopList *ucl = NULL, *old = swList;
     struct ViewPort *vp = &w->WScreen->ViewPort;
     WORD hs = (vp->Modes & SUPERHIRES) ? 2 : (vp->Modes & HIRES) ? 1 : 0, lace = (vp->Modes & LACE) ? 1 : 0, aga = isAGA();
     WORD bc = aga ? bplcon3(vp) : 0, diw = diwLeft(vp), span = (4 << hs) - 1, y, i, h[NSWATCH + 1];
     UWORD *reg = (UWORD *)(0xdff180 + 2 * swPen), *bc3 = (UWORD *)0xdff106, hi[NSWATCH], sHi, sLo;
     ULONG t[3];
-    if (!ucl) return;
     GetRGB32(vp->ColorMap, swPen, 1, t);
     sHi = (UWORD)(((t[0] >> 20) & 0xf00) | ((t[1] >> 24) & 0xf0) | (t[2] >> 28));
     sLo = (UWORD)(((t[0] >> 16) & 0xf00) | ((t[1] >> 20) & 0xf0) | ((t[2] >> 24) & 0xf));
@@ -322,6 +339,23 @@ static void swCopper(struct Window *w, WORD y0, WORD y1, WORD lead)
     /* a wait line is a screen row on an interlaced screen too and graphics puts it in both fields: one set of waits
        per field line (every second row); a second set runs late and scrambles the colours */
     y0 = (y0 + w->TopEdge) & ~lace; y1 += w->TopEdge;
+    if (swSlot >= 0 && swScr != w->WScreen) { pcpClose(swSlot); swSlot = -1; }   /* another screen: a slot there */
+    /* the shared list (UCopShare): the same waits as entries at h > 0 on the even rows, put back by us; a Super Type
+       picture or Happy Cursor rainbow on this screen keeps its colours. No slot: our own list as before */
+    if (!old && (swSlot >= 0 || (swSlot = pcpOpen(vp)) >= 0)) {
+        WORD k = 0;
+        for (y = y0; y <= y1 && k + NSWATCH + 1 <= SWMAX; y += 1 + lace) {
+            for (i = 0; i <= NSWATCH; i++) {
+                swEnt[k].line = y; swEnt[k].h = (UWORD)h[i]; swEnt[k].reg = (UWORD)(0x180 + 2 * swPen);
+                swEnt[k].val = i < NSWATCH ? hi[i] : sHi; swEnt[k].lo = i == NSWATCH && aga ? PCP_LO | sLo : 0;
+                k++;
+            }
+        }
+        swScr = w->WScreen;
+        if (pcpSet(swSlot, swEnt, k) == PCP_FAIL) { swOff(); swBad = w; }   /* yield: nearest pens until the window changes */
+        return;
+    }
+    if (!(ucl = AllocMem(sizeof(*ucl), MEMF_PUBLIC | MEMF_CLEAR))) return;
     UCopperListInit(ucl, (2 * NSWATCH + 6) * (y1 - y0 + 1) + 4);
     for (y = y0; y <= y1; y += 1 + lace) {
         for (i = 0; i < NSWATCH; i++) { CWAIT(ucl, y, h[i]); CMOVE(ucl, *reg, hi[i]); }
@@ -353,7 +387,7 @@ static void swPoll(void)
     memset(&k, 0, sizeof(k));
     k.w = w; k.wx = w->LeftEdge; k.wy = w->TopEdge; k.x0 = _left(oSwatch[0]); k.x1 = _left(oSwatch[NSWATCH - 1]);
     k.pitch = _left(oSwatch[1]) - k.x0; k.lead = (WORD)get1(oLead, MUIA_Numeric_Value);
-    if (!swRows(&k.y0, &k.y1) || !swClear(w, k.y0, k.y1) || (w->WScreen->ViewPort.UCopIns && w->WScreen->ViewPort.UCopIns != swList)) { swOff(); return; }
+    if (!swRows(&k.y0, &k.y1) || !swClear(w, k.y0, k.y1) || swForeign(&w->WScreen->ViewPort)) { swOff(); return; }
     if (swPen < 0) {
         if (swBad == w) return;
         if ((swPen = swFind(w, (WORD)((k.y0 + k.y1) / 2))) < 0) { swBad = w; swPaint(-1); return; }

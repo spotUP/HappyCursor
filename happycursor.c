@@ -163,7 +163,7 @@ static struct Screen *rbNo;
 static LONG rbAcc;                  /* rbSteps: hop-scaled ticks toward the next step */
 static WORD jt;                     /* JUMP phase, ticks into the hop */
 static struct UCopList *rbList;     /* our own list: the screen's pen (mid-line restore), or no UCopShare slot */
-static WORD rbSlot = -1;            /* our UCopShare slot (piccopper.c) for our own pen, -1 none */
+static WORD rbSlot = -1;            /* our UCopShare slot (piccopper.c), -1 none */
 #define RBHAVE (rbList || rbSlot >= 0)   /* a rainbow list is ours, either way */
 static UBYTE rbOpen;                /* rbCopper may give sem up while the display is remade (the main loop's scroll step) */
 static UBYTE noCop, rbStale;        /* in a patch: no first copper list (small caller stacks); a remake is owed */
@@ -1252,7 +1252,7 @@ static WORD rbAcquire(struct Screen *scr, WORD bg)
    The wait rounds up (rbWaitH), so no pixel left of the cursor changes colour.
    shortcut: other pixels in that pen up to 2 cells right of the cursor are rainbow, and up to 6 cells further
    right show the 12-bit screen colour; a wait on the hires grid would need a copper per-pixel trick, not worth it. */
-#define RBMAX 256   /* rows of one shared fragment: a cursor band plus its hop height */
+#define RBMAX 512   /* entries of one shared fragment: a cursor band plus its hop height, 2 per row on the screen's pen */
 static struct PcpEnt rbEnt[RBMAX];
 static void rbCopper(WORD y0, WORD y1)
 {
@@ -1261,22 +1261,42 @@ static void rbCopper(WORD y0, WORD y1)
     WORD y, i, n = y1 - y0 + 1, p = rbShift, acc = 0, lace = (vp->Modes & LACE) ? 1 : 0, aga = isAGA();
     UWORD *reg = (UWORD *)(0xdff180 + 2 * rbPen), *bc3 = (UWORD *)0xdff106, sHi = 0, sLo = 0;
     for (i = 0; i < rbOff; i++) for (acc += WHEEL; acc >= n; acc -= n) p++;   /* start rbOff lines into the wheel */
-    /* our own pen: one line-wide entry per row into the shared list (UCopShare, piccopper.c), so a Super Type picture
-       or rainbow on this screen keeps its colours. A scroll step or hop changes values only: pcpSet pokes them in
-       place (PCP_LIGHT), no RethinkDisplay per step. 12 bits on AGA too (no LOCT pair, gap G3). No slot (full,
-       another ViewPort or version): our own list as before */
-    if (rbExcl && !rbList && (rbSlot >= 0 || (rbSlot = pcpOpen(vp)) >= 0)) {
-        UWORD hi = 0, r = (UWORD)(0x180 + 2 * rbPen);
+    if (!rbExcl) {
+        ULONG t[3];
+        GetRGB32(vp->ColorMap, rbPen, 1, t);
+        sHi = (UWORD)(((t[0] >> 20) & 0xf00) | ((t[1] >> 24) & 0xf0) | (t[2] >> 28));
+        sLo = (UWORD)(((t[0] >> 16) & 0xf00) | ((t[1] >> 20) & 0xf0) | ((t[2] >> 24) & 0xf));
+    }
+    /* the shared list (UCopShare, piccopper.c), so a Super Type picture or rainbow on this screen keeps its colours.
+       Our own pen: one line-wide entry per row (h 0), AGA low nibbles as lo. The screen's pen: per field line an
+       entry at the cursor's column and our own put-back rbPad + 1 moves later (4 colour clocks each, the own list's
+       move timing), 12-bit as the own list (a LOCT pair there would land after the cursor), the put-back 24-bit.
+       A scroll step or hop changes values only: pcpSet pokes them in place (PCP_LIGHT), no RethinkDisplay per step.
+       No slot (full, another ViewPort or version): our own list as before */
+    if (!rbList && (rbSlot >= 0 || (rbSlot = pcpOpen(vp)) >= 0)) {
+        UWORD hi = 0, lo = 0, r = (UWORD)(0x180 + 2 * rbPen), pb = (UWORD)(rbH + 4 * (rbPad + 1));
         WORD k = 0;
+#define RBENT(L, H, V, O) do { if (k < RBMAX) { rbEnt[k].line = (L); rbEnt[k].h = (H); rbEnt[k].reg = r; \
+    rbEnt[k].val = (V); rbEnt[k].lo = (O); k++; } } while (0)
         for (y = y0; y <= y1; y++) {
             ULONG c = hue(p);
             for (acc += WHEEL; acc >= n; acc -= n) p++;
             /* interlace: rows y and y + 1 share a field line and carry one colour (the odd row too: the merge would
                put the base there); an odd first row also covers the even row above, as y & ~lace below */
-            if (!lace || !(y & 1) || y == y0) hi = (UWORD)(((c >> 12) & 0xf00) | ((c >> 8) & 0xf0) | ((c >> 4) & 0xf));
-            if (y == y0 && lace && (y & 1)) { rbEnt[k].line = y - 1; rbEnt[k].reg = r; rbEnt[k].val = hi; k++; }
-            if (k < RBMAX) { rbEnt[k].line = y; rbEnt[k].reg = r; rbEnt[k].val = hi; k++; }
+            if (!lace || !(y & 1) || y == y0) {
+                hi = (UWORD)(((c >> 12) & 0xf00) | ((c >> 8) & 0xf0) | ((c >> 4) & 0xf));
+                lo = aga ? (UWORD)(PCP_LO | ((c >> 8) & 0xf00) | ((c >> 4) & 0xf0) | (c & 0xf)) : 0;
+            }
+            if (!rbExcl) {   /* at h > 0 the even row only: a second wait at a passed column runs late */
+                if ((lace && (y & 1) && y != y0) || rbH > 0xe2) continue;
+                RBENT(y & ~lace, rbH, hi, 0);
+                if (pb <= 0xe2) RBENT(y & ~lace, pb, sHi, aga ? PCP_LO | sLo : 0);   /* else the base, next line */
+                continue;
+            }
+            if (y == y0 && lace && (y & 1)) RBENT(y - 1, 0, hi, lo);
+            RBENT(y, 0, hi, lo);
         }
+#undef RBENT
         rbY0 = y0; rbY1 = y1;
         if (rbOpen) ReleaseSemaphore(&sem);   /* a new list sleeps in RethinkDisplay: as below */
         pcpSet(rbSlot, rbEnt, k);   /* PCP_FAIL (a foreign UCopIns): we yield, the next step tries again */
@@ -1284,12 +1304,6 @@ static void rbCopper(WORD y0, WORD y1)
         return;
     }
     if (!(ucl = AllocMem(sizeof(*ucl), MEMF_PUBLIC | MEMF_CLEAR))) return;
-    if (!rbExcl) {
-        ULONG t[3];
-        GetRGB32(vp->ColorMap, rbPen, 1, t);
-        sHi = (UWORD)(((t[0] >> 20) & 0xf00) | ((t[1] >> 24) & 0xf0) | (t[2] >> 28));
-        sLo = (UWORD)(((t[0] >> 16) & 0xf00) | ((t[1] >> 20) & 0xf0) | ((t[2] >> 24) & 0xf));
-    }
     UCopperListInit(ucl, (6 + rbPad) * n + 4);
     for (y = y0; y <= y1; y++) {
         ULONG c = hue(p);
@@ -1580,9 +1594,10 @@ static void apiPrune(void)
         if (!r->unit || !r->api || alive(r->win, NULL)) continue;
         if (r->rb) {
             if (alive(NULL, rbScr)) rbRemove();
-            else { rbScr = NULL; rbList = NULL; rbSlot = -1; rbPen = -1; rbY0 = -1; rbExcl = 0; }   /* CloseScreen freed them */
-            /* shortcut: the UCopShare slot is left taken (pcpClose would free the list CloseScreen freed); piccopper has
-               no "ViewPort gone" call yet, see SuperType thoughts/spot/p9-hc-ucopshare.md gap G4 */
+            else {   /* CloseScreen freed them; pcpDrop frees the slot without touching the ViewPort or list */
+                if (rbSlot >= 0) pcpDrop(rbSlot);
+                rbScr = NULL; rbList = NULL; rbSlot = -1; rbPen = -1; rbY0 = -1; rbExcl = 0;
+            }
         }
         if (obScr && !alive(NULL, obScr)) { obScr = NULL; obPen = -1; }
         if (fbScr && !alive(NULL, fbScr)) { fbScr = NULL; fbWarn = 0; }   /* gone before the warning: no title to name */

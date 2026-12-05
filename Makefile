@@ -29,6 +29,6 @@ test:
 # MUI prefs editor (bebbo gcc + libnix, up-mcc classes opened by name at run time; only the header is needed here)
 UPMCC ?= $(HOME)/Code/MusicPlayer/third_party/up-mcc
 AGCC ?= $(HOME)/opt/amiga/bin/m68k-amigaos-gcc
-HappyCursorPrefs: HappyCursorPrefs.c grad.h hcprefs.h hcpresets.h rbwait.h lead.h copgeo.h include/happycursor.h
-	$(AGCC) -m68020 -mcrt=nix20 -fomit-frame-pointer -O2 -Wall -I$(UPMCC)/include -o $@ HappyCursorPrefs.c -lmui -lamiga
+HappyCursorPrefs: HappyCursorPrefs.c piccopper.c piccopper.h grad.h hcprefs.h hcpresets.h rbwait.h lead.h copgeo.h include/happycursor.h
+	$(AGCC) -m68020 -mcrt=nix20 -fomit-frame-pointer -O2 -Wall -I$(UPMCC)/include -o $@ HappyCursorPrefs.c piccopper.c -lmui -lamiga
 .PHONY: clean test
