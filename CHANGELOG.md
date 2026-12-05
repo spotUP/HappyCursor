@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.3 - 2026-12-05
+
+- Smaller: the HappyCursor file is 44832 bytes (was 47644) and the running copy uses about 9.6 KB less memory on planar screens (about 3.4 KB less on RTG). The 6 KB tile buffer used on RTG screens is now allocated only when cybergraphics.library opens; if that allocation fails, HappyCursor runs as on a planar screen.
+- Smaller prefs app: HappyCursorPrefs is 25548 bytes (was 32272).
+- No change in behaviour.
+
 ## v1.2 - 2026-12-05
 
 - `EDITORS=ON|OFF` (default OFF): switch for a guessed cursor in closed-source editors: CygnusEd without `HappyCED.rexx`, and MUI BetterString and TextEditor gadgets (the cursor is guessed from the editor's own one-cell fills and blits). It is a best-effort guess that can be wrong, so it is off by default; `EDITORS=OFF` or `EXCLUDE` drops a guessed cursor. It is parsed, kept and forwarded by a rerun to the running copy (an older copy is left unchanged with a warning, return code 5). The prefs app keeps an `EDITORS` word it finds in the prefs file.
