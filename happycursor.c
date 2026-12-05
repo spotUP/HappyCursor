@@ -455,6 +455,7 @@ static struct Rec *apiFind(struct Window *w, struct MsgPort *o, int add)
 /* cybergraphics.library (Picasso96 and CyberGraphX both provide it): only for screens deeper than 8 bits, where
    there are no pen numbers to read back. LVOs from cybergraphics.fd; the NDK has no CGX headers */
 static struct Library *CyberGfxBase;
+static UBYTE *liveBuf;   /* liveRect's tile, 64 x 32 RGB bytes; allocated with CyberGfxBase, so planar-only machines never hold it */
 static ULONG cgxRead(__reg("a6") struct Library *b, __reg("a1") struct RastPort *rp, __reg("d0") UWORD x,
                      __reg("d1") UWORD y) = "\tjsr\t-108(a6)";
 static LONG cgxWrite(__reg("a6") struct Library *b, __reg("a1") struct RastPort *rp, __reg("d0") UWORD x,
@@ -479,7 +480,7 @@ static void cgxReadArr(__reg("a6") struct Library *b, __reg("a0") APTR dst, __re
 static LONG liveComp;
 static LONG liveRect(struct Rec *r, WORD x0, WORD y0, WORD x1, WORD y1, int enc, WORD solidY)
 {
-    static UBYTE buf[64 * 32 * 3];   /* one tile as RGB bytes (RECTFMT_RGB, 0); only used under sem */
+    UBYTE *buf = liveBuf;   /* one tile as RGB bytes (RECTFMT_RGB, 0); only used under sem */
     struct Window *w = r->win;
     struct RastPort rp = *w->RPort;   /* a copy: the app's pens and modes stay as they are */
     WORD tx, ty, tw, th, x, y;
@@ -1862,6 +1863,7 @@ static void run(void)
     GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 39);
     IntuitionBase = (struct IntuitionBase *)OpenLibrary("intuition.library", 39);
     CyberGfxBase = OpenLibrary("cybergraphics.library", 40);   /* optional: only screens deeper than 8 bits use it */
+    if (CyberGfxBase && !(liveBuf = AllocVec(64 * 32 * 3, MEMF_ANY))) CloseLibrary(CyberGfxBase), CyberGfxBase = NULL;
     rp = CreateMsgPort();
     bgreq = rp ? (struct IOStdReq *)CreateIORequest(rp, sizeof(struct IOStdReq)) : NULL;
     bp = AllocMem(sizeof(*bp), MEMF_PUBLIC | MEMF_CLEAR);
@@ -2023,7 +2025,7 @@ out:
     if (bp) FreeMem(bp, sizeof(*bp));
     if (bgreq) DeleteIORequest((struct IORequest *)bgreq);
     if (rp) DeleteMsgPort(rp);
-    if (CyberGfxBase) CloseLibrary(CyberGfxBase);
+    if (CyberGfxBase) CloseLibrary(CyberGfxBase), FreeVec(liveBuf);
     if (IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
     if (GfxBase) CloseLibrary((struct Library *)GfxBase);
 }
