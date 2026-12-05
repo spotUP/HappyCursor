@@ -4,7 +4,7 @@
                 [STYLE=BLOCK|LINE|UNDERLINE] [WIDTH=<px>] [RAINBOW] [NORAINBOW]
                 [SPEED=<ticks>] [BARS=SCROLL|JUMP] [LEAD=<px>] [JUMP] [NOJUMP]
                 [HEIGHT=<px>] [HOP=<ms>] [TYPING=JUMP|STILL] [GADGETS=ON|OFF] [EDITORS=ON|OFF]
-                [API=ON|OFF] [EXCLUDE=<program>,...] [GRADIENT=<stops>|NONE] [QUIT]
+                [API=ON|OFF] [EXCLUDE=<program>,...] [GRADIENT=<stops>|NONE] [QUIET] [QUIT]
 
 The first run starts a background process named `HappyCursor` and returns at once. A later run does not start a second copy: it sends its options to the running copy (it prints `HappyCursor: running copy updated`). Only the options you give change; everything else keeps its value, and `ENV:HappyCursor.prefs` is not read again. Starting from Workbench takes no options and uses the defaults.
 
@@ -38,6 +38,7 @@ Types: `/K/N` is a keyword with a number, `/K` a keyword with text, `/S` a switc
 | `API` | text | ON | `ON` or `OFF` (any case) | `HappyCursor API=OFF` |
 | `EXCLUDE` | text | none | program names with commas between, at most 127 characters in all; no value clears the list | `HappyCursor EXCLUDE=More,"Shell Process"` |
 | `EDITORS` | text | OFF | `ON` or `OFF` (any case); experimental: guess the cursor in closed-source editors (CygnusEd without `HappyCED.rexx`, MUI BetterString and TextEditor gadgets) and draw ours there | `HappyCursor EDITORS=ON` |
+| `QUIET` | switch | off | present or absent; this run and the running copy print nothing, return codes stay | `HappyCursor QUIET` |
 | `QUIT` | switch | | present or absent; stops the running copy | `HappyCursor QUIT` |
 
 If both a switch and its opposite are given, the opposite (`NORAINBOW`, `NOJUMP`) wins.
@@ -92,7 +93,8 @@ Which colour is used depends on the screen:
 - Cursor: style, width, blink times, colour and Quiet.
 - Effects: rainbow, jump and typing.
 - Gradient: the rainbow colours, built in or your own stops (`GRADIENT`).
-- Programs: String Gadgets (`GADGETS`), Editors (`API`), and the list Programs Without the Cursor (`EXCLUDE`): type a program name, Add; pick a row, Remove. Shell windows always get the cursor unless the list names their program.
+- Programs: String Gadgets (`GADGETS`), Editors (`API`, Programs that ask through ARexx), and the list Programs Without the Cursor (`EXCLUDE`): type a program name, Add; pick a row, Remove. Shell windows always get the cursor unless the list names their program.
+- Editors (`EDITORS`) has no switch in the prefs app. If `ENV:HappyCursor.prefs` already holds an `EDITORS` word, the app keeps it on Use and Save.
 
 ## Examples
 

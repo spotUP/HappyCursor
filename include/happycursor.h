@@ -46,8 +46,8 @@
 #define HC_MAXCELL  128            /* largest cursor cell side, pixels */
 
 /* Preferences: one line of the CLI keywords below in ENV:HC_PREFSNAME (ENVARC: holds the saved copy).
- * HappyCursor reads it at every start and every CLI run, then applies the CLI words on top; running
- * HappyCursor with no words pushes a changed prefs file into the running copy (HappyCursorPrefs does this). */
+ * HappyCursor reads it only when it starts (no copy running yet), then applies the CLI words on top; a rerun
+ * changes only the words typed (HappyCursorPrefs hands its whole line to the running copy itself). */
 #define HC_PREFSNAME "HappyCursor.prefs"
 /* 0 RATE 1 ON 2 OFF 3 COLOR 4 STYLE 5 WIDTH 6 RAINBOW 7 NORAINBOW 8 SPEED 9 QUIT
    10 JUMP 11 NOJUMP 12 HEIGHT 13 HOP 14 LEAD 15 BARS 16 TYPING 17 PEN 18 QUIET 19 GADGETS 20 GRADIENT 21 API 22 EXCLUDE 23 EDITORS */
