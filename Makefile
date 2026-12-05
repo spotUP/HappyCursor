@@ -6,7 +6,7 @@ HappyCursor: happycursor.o
 	vlink -bamigahunk -x -Bstatic -Cvbcc -nostdlib -s -o $@ happycursor.o
 
 happycursor.o: happycursor.c colnear.h rbwait.h lead.h copgeo.h rbstep.h hcmsg.h grad.h hk2.h include/happycursor.h
-	vc +$(CFG) -I$(NDK) -cpu=68000 -O2 -c99 -warn=-1 -dontwarn=79,163,166,167,168,170,306,307,81 -c -o $@ happycursor.c
+	vc +$(CFG) -I$(NDK) -cpu=68000 -O1 -c99 -warn=-1 -dontwarn=79,163,166,167,168,170,306,307,81 -c -o $@ happycursor.c
 
 clean:
 	rm -f happycursor.o HappyCursor
