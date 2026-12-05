@@ -1303,6 +1303,17 @@ static void rbCopper(WORD y0, WORD y1)
         if (rbOpen) while (!AttemptSemaphore(&sem)) WaitTOF();
         return;
     }
+    if (!old) {
+        /* no slot, but a registry on this ViewPort (full) or of another version (its layout past version unknown)
+           owns UCopIns: our own list over it would hide every client's colour. Yield as on PCP_FAIL; rbY0 stays
+           -1, so the next draw tries pcpOpen again. The own list is only for a ViewPort without a registry */
+        struct UCopShare *s;
+        WORD yield;
+        Forbid();
+        yield = (s = (struct UCopShare *)FindPort(PCP_PORT)) && (s->version != PCP_VERSION || s->vp == vp);
+        Permit();
+        if (yield) return;
+    }
     if (!(ucl = AllocMem(sizeof(*ucl), MEMF_PUBLIC | MEMF_CLEAR))) return;
     UCopperListInit(ucl, (6 + rbPad) * n + 4);
     for (y = y0; y <= y1; y++) {
