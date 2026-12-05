@@ -352,7 +352,7 @@ static void swCopper(struct Window *w, WORD y0, WORD y1, WORD lead)
             }
         }
         swScr = w->WScreen;
-        if (pcpSet(swSlot, swEnt, k) == PCP_FAIL) { swOff(); swBad = w; }   /* yield: nearest pens until the window changes */
+        if (pcpSet(swSlot, swEnt, k) >= PCP_FAIL) { swOff(); swBad = w; }   /* foreign list or no memory: nearest pens until the window changes */
         return;
     }
     if (!(ucl = AllocMem(sizeof(*ucl), MEMF_PUBLIC | MEMF_CLEAR))) return;

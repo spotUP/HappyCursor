@@ -1299,7 +1299,7 @@ static void rbCopper(WORD y0, WORD y1)
 #undef RBENT
         rbY0 = y0; rbY1 = y1;
         if (rbOpen) ReleaseSemaphore(&sem);   /* a new list sleeps in RethinkDisplay: as below */
-        pcpSet(rbSlot, rbEnt, k);   /* PCP_FAIL (a foreign UCopIns): we yield, the next step tries again */
+        pcpSet(rbSlot, rbEnt, k);   /* PCP_FAIL (a foreign UCopIns) or PCP_NOMEM: not installed, the next step tries again */
         if (rbOpen) while (!AttemptSemaphore(&sem)) WaitTOF();
         return;
     }
