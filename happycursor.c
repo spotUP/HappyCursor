@@ -146,6 +146,7 @@ static WORD pendX, pendY, pendW, pendH;
 /* TYPING=STILL: 600 ms on the ground after a write (owner: one frame was shorter than the gap between keys) */
 #define STILLHOLD 30
 #include "lead.h"
+#include "piccopper.h"   /* declarations only: code above entry() would become the entry */
 static struct Cfg cfg = { 25, 25, -1, -1, BLOCK, 2, 0, 1, 0, 16, 40, LEAD, BARS_SCROLL, 1, 0, 1, 0, 0, { 0 }, 1 };
 static UBYTE isChild;
 static struct Device *libCon;         /* the device our own OpenDevice gave: CloseDevice needs it back */
@@ -161,7 +162,9 @@ static struct Screen *rbNo;
 #define RBWAIT(scr) (cfg.rainbow && rbScr != (scr) && rbNo != (scr))   /* the patch leaves the draw to the main loop */
 static LONG rbAcc;                  /* rbSteps: hop-scaled ticks toward the next step */
 static WORD jt;                     /* JUMP phase, ticks into the hop */
-static struct UCopList *rbList;
+static struct UCopList *rbList;     /* our own list: the screen's pen (mid-line restore), or no UCopShare slot */
+static WORD rbSlot = -1;            /* our UCopShare slot (piccopper.c), -1 none */
+#define RBHAVE (rbList || rbSlot >= 0)   /* a rainbow list is ours, either way */
 static UBYTE rbOpen;                /* rbCopper may give sem up while the display is remade (the main loop's scroll step) */
 static UBYTE noCop, rbStale;        /* in a patch: no first copper list (small caller stacks); a remake is owed */
 static struct Screen *obScr;        /* COLOR: the pen ObtainBestPen gave on this screen */
@@ -769,6 +772,7 @@ static void rbRemove(void)
 {
     struct UCopList *old = rbList;
     if (!rbScr) return;
+    if (rbSlot >= 0) pcpClose(rbSlot);   /* our lines leave the merged list; the last client out puts the old UCopIns back */
     if (old) {
         Forbid(); rbScr->ViewPort.UCopIns = NULL; Permit();
         RethinkDisplay();
@@ -776,7 +780,7 @@ static void rbRemove(void)
         FreeMem(old, sizeof(*old));
     }
     if (rbExcl) ReleasePen(rbScr->ViewPort.ColorMap, rbPen);
-    rbScr = NULL; rbList = NULL; rbPen = -1; rbY0 = -1; rbExcl = 0;
+    rbScr = NULL; rbList = NULL; rbSlot = -1; rbPen = -1; rbY0 = -1; rbExcl = 0;
 }
 
 /* An app's own complement cursor moves ours in the same call. CygnusEd 4.20 toggles its cursor with a COMPLEMENT
@@ -1256,13 +1260,14 @@ static WORD rbAcquire(struct Screen *scr, WORD bg)
    The wait rounds up (rbWaitH), so no pixel left of the cursor changes colour.
    shortcut: other pixels in that pen up to 2 cells right of the cursor are rainbow, and up to 6 cells further
    right show the 12-bit screen colour; a wait on the hires grid would need a copper per-pixel trick, not worth it. */
+#define RBMAX 512   /* entries of one shared fragment: a cursor band plus its hop height, 2 per row on the screen's pen */
+static struct PcpEnt rbEnt[RBMAX];
 static void rbCopper(WORD y0, WORD y1)
 {
-    struct UCopList *ucl = AllocMem(sizeof(*ucl), MEMF_PUBLIC | MEMF_CLEAR), *old = rbList;
+    struct UCopList *ucl, *old = rbList;
     struct ViewPort *vp = &rbScr->ViewPort;
     WORD y, i, n = y1 - y0 + 1, p = rbShift, acc = 0, lace = (vp->Modes & LACE) ? 1 : 0, aga = isAGA();
     UWORD *reg = (UWORD *)(0xdff180 + 2 * rbPen), *bc3 = (UWORD *)0xdff106, sHi = 0, sLo = 0;
-    if (!ucl) return;
     for (i = 0; i < rbOff; i++) for (acc += WHEEL; acc >= n; acc -= n) p++;   /* start rbOff lines into the wheel */
     if (!rbExcl) {
         ULONG t[3];
@@ -1270,6 +1275,56 @@ static void rbCopper(WORD y0, WORD y1)
         sHi = (UWORD)(((t[0] >> 20) & 0xf00) | ((t[1] >> 24) & 0xf0) | (t[2] >> 28));
         sLo = (UWORD)(((t[0] >> 16) & 0xf00) | ((t[1] >> 20) & 0xf0) | ((t[2] >> 24) & 0xf));
     }
+    /* the shared list (UCopShare, piccopper.c), so a Super Type picture or rainbow on this screen keeps its colours.
+       Our own pen: one line-wide entry per row (h 0), AGA low nibbles as lo. The screen's pen: per field line an
+       entry at the cursor's column and our own put-back rbPad + 1 moves later (4 colour clocks each, the own list's
+       move timing), 12-bit as the own list (a LOCT pair there would land after the cursor). The put-back is
+       PCP_REST: the merge writes the line's h 0 colour there (Super Type's rainbow on this pen, else the 24-bit
+       stock), not stock over another client's colour (G6).
+       A scroll step or hop changes values only: pcpSet pokes them in place (PCP_LIGHT), no RethinkDisplay per step.
+       No slot (full, another ViewPort or version): our own list as before */
+    if (!rbList && (rbSlot >= 0 || (rbSlot = pcpOpen(vp)) >= 0)) {
+        UWORD hi = 0, lo = 0, r = (UWORD)(0x180 + 2 * rbPen), pb = (UWORD)(rbH + 4 * (rbPad + 1));
+        WORD k = 0;
+#define RBENT(L, H, V, O) do { if (k < RBMAX) { rbEnt[k].line = (L); rbEnt[k].h = (H); rbEnt[k].reg = r; \
+    rbEnt[k].val = (V); rbEnt[k].lo = (O); k++; } } while (0)
+        for (y = y0; y <= y1; y++) {
+            ULONG c = hue(p);
+            for (acc += WHEEL; acc >= n; acc -= n) p++;
+            /* interlace: rows y and y + 1 share a field line and carry one colour (the odd row too: the merge would
+               put the base there); an odd first row also covers the even row above, as y & ~lace below */
+            if (!lace || !(y & 1) || y == y0) {
+                hi = (UWORD)(((c >> 12) & 0xf00) | ((c >> 8) & 0xf0) | ((c >> 4) & 0xf));
+                lo = aga ? (UWORD)(PCP_LO | ((c >> 8) & 0xf00) | ((c >> 4) & 0xf0) | (c & 0xf)) : 0;
+            }
+            if (!rbExcl) {   /* at h > 0 the even row only: a second wait at a passed column runs late */
+                if ((lace && (y & 1) && y != y0) || rbH > 0xe2) continue;
+                RBENT(y & ~lace, rbH, hi, 0);
+                if (pb <= 0xe2) RBENT(y & ~lace, pb, 0, PCP_REST);   /* else the base, next line */
+                continue;
+            }
+            if (y == y0 && lace && (y & 1)) RBENT(y - 1, 0, hi, lo);
+            RBENT(y, 0, hi, lo);
+        }
+#undef RBENT
+        rbY0 = y0; rbY1 = y1;
+        if (rbOpen) ReleaseSemaphore(&sem);   /* a new list sleeps in RethinkDisplay: as below */
+        pcpSet(rbSlot, rbEnt, k);   /* PCP_FAIL (a foreign UCopIns) or PCP_NOMEM: not installed, the next step tries again */
+        if (rbOpen) while (!AttemptSemaphore(&sem)) WaitTOF();
+        return;
+    }
+    if (!old) {
+        /* no slot, but a registry on this ViewPort (full) or of another version (its layout past version unknown)
+           owns UCopIns: our own list over it would hide every client's colour. Yield as on PCP_FAIL; rbY0 stays
+           -1, so the next draw tries pcpOpen again. The own list is only for a ViewPort without a registry */
+        struct UCopShare *s;
+        WORD yield;
+        Forbid();
+        yield = (s = (struct UCopShare *)FindPort(PCP_PORT)) && (s->version != PCP_VERSION || s->vp == vp);
+        Permit();
+        if (yield) return;
+    }
+    if (!(ucl = AllocMem(sizeof(*ucl), MEMF_PUBLIC | MEMF_CLEAR))) return;
     UCopperListInit(ucl, (6 + rbPad) * n + 4);
     for (y = y0; y <= y1; y++) {
         ULONG c = hue(p);
@@ -1380,7 +1435,7 @@ static void draw(struct Rec *r, int active)
                ("i can still make it flicker by smashing two alternating buttons", owner, AGA rig 32, 2026-12-02).
                The cursor shows meanwhile. The first list is made here, by the main task only (small caller
                stacks in the patches) */
-            if (rbList) { rbH = h; rbPad = pad; rbOff = off; rbY0 = by0; rbY1 = by1; rbStale = 1; }
+            if (RBHAVE) { rbH = h; rbPad = pad; rbOff = off; rbY0 = by0; rbY1 = by1; rbStale = 1; }
             else if (noCop) rbStale = 1;
             else { rbH = h; rbPad = pad; rbOff = off; rbCopper(by0, by1); }
         }
@@ -1560,7 +1615,10 @@ static void apiPrune(void)
         if (!r->unit || !r->api || alive(r->win, NULL)) continue;
         if (r->rb) {
             if (alive(NULL, rbScr)) rbRemove();
-            else { rbScr = NULL; rbList = NULL; rbPen = -1; rbY0 = -1; rbExcl = 0; }   /* CloseScreen freed them */
+            else {   /* CloseScreen freed them; pcpDrop frees the slot without touching the ViewPort or list */
+                if (rbSlot >= 0) pcpDrop(rbSlot);
+                rbScr = NULL; rbList = NULL; rbSlot = -1; rbPen = -1; rbY0 = -1; rbExcl = 0;
+            }
         }
         if (obScr && !alive(NULL, obScr)) { obScr = NULL; obPen = -1; }
         if (fbScr && !alive(NULL, fbScr)) { fbScr = NULL; fbWarn = 0; }   /* gone before the warning: no title to name */
@@ -1938,7 +1996,7 @@ static void run(void)
         guessPoll(act);
         edPoll(act, vb);   /* SW-9c K2 */
         if (!cfg.rainbow) rbRemove();
-        else if (rbList && (n = rbSteps(&rbAcc, &rbCount, d, cfg.hop, cfg.speed))) {   /* scroll the rainbow, at HOP's pace */
+        else if (RBHAVE && (n = rbSteps(&rbAcc, &rbCount, d, cfg.hop, cfg.speed))) {   /* scroll the rainbow, at HOP's pace */
             step = 1;
             if (cfg.bars == BARS_JUMP) { for (rbShift += n << 2; rbShift >= WHEEL; rbShift -= WHEEL) ; }   /* a full turn in 48 steps */
             else {   /* ping-pong over the band's height, cosine eased, 128 steps up and down */
@@ -1981,7 +2039,7 @@ static void run(void)
         /* last, after the cursors are drawn: the one place a list is remade (a scroll step, a moved cell) */
         if (rbStale) step = 1;
         rbStale = 0;   /* before the remake: a patch may ask again while sem is free */
-        if (step && rbList && rbY0 >= 0) { rbOpen = 1; rbCopper(rbY0, rbY1); rbOpen = 0; }
+        if (step && RBHAVE && rbY0 >= 0) { rbOpen = 1; rbCopper(rbY0, rbY1); rbOpen = 0; }
         ReleaseSemaphore(&sem);
     }
 
