@@ -49,12 +49,15 @@ WORD pcpGrab(const struct PcpSlot *s)
 WORD pcpValid(const struct PcpEnt *e, LONG n)
 {
     const struct PcpEnt *p, *pe;
+    WORD l, pl = 0;   /* the entry before in registers, not p[-1] reloads (A500 W189); 0, 0, 0 passes entry 0, not line < 0 */
+    UWORD h, r, lo, ph = 0, pr = 0;
     if (n < 0 || (n && !e)) return 0;
     for (p = e, pe = e + n; p < pe; p++) {
-        if (p->line < 0 || p->reg < 0x180 || p->reg > 0x1be || (p->reg & 1) || p->h > 0xe2) return 0;
-        if (p->lo == PCP_REST ? !p->h : p->lo && (p->lo & 0xf000) != PCP_LO) return 0;
-        if (p > e && (p->line < p[-1].line || (p->line == p[-1].line && (p->h < p[-1].h
-                  || (p->h == p[-1].h && p->reg <= p[-1].reg))))) return 0;
+        l = p->line; h = p->h; r = p->reg; lo = p->lo;
+        if (l < pl || (l == pl && (h < ph || (h == ph && r <= pr)))) return 0;
+        if ((UWORD)(r - 0x180) > 0x3e || (r & 1) || h > 0xe2) return 0;
+        if (lo == PCP_REST ? !h : lo && (lo & 0xf000) != PCP_LO) return 0;
+        pl = l; ph = h; pr = r;
     }
     return 1;
 }
@@ -72,7 +75,7 @@ static WORD lines(const struct PcpFrag *f)
     q->val = (V); q->lo = (O); if (src) src[o] = (S); q++; o++; } while (0)
 
 /* the base at h 0 of line L for every register in mask m: the stock colour (an entry there would have won it) */
-#define BASE(L, m) do { WORD b_; for (b_ = 0; b_ < 32; b_++) if ((m) >> b_ & 1) \
+#define BASE(L, m) do { ULONG m_ = (m); WORD b_; for (b_ = 0; m_; b_++, m_ >>= 1) if (m_ & 1) \
     PUT(L, 0, 0x180 + 2 * b_, stock[b_], aga && slo ? slo[b_] : 0, 0); } while (0)
 
 /* where fragment w's put-back run at its (line, h) goes: past every other fragment's entry on that line that the
@@ -151,8 +154,8 @@ static LONG one(const struct PcpFrag *f, const UWORD *stock, const UWORD *slo, W
     struct PcpEnt *q = out, *qe = out + max;
     LONG o = 0;
     WORD k, cl = -1;
-    ULONG m = 0, due = 0, z = 0;   /* m: what line cl set; due: what the line before set (base here); z: set at h 0 */
-    UWORD zv[32], zl[32];
+    ULONG m = 0, due = 0, z = 0, bit;   /* m: what line cl set; due: what the line before set (base here); z: set at h 0 */
+    UWORD zv[32], zl[32], lm = aga ? 0xffff : 0;
     for (a = f->e; a < ae; a++) {
         if (a->line != cl) {
             if (due) BASE(cl, due & ~z);   /* line cl had h 0 entries only */
@@ -160,18 +163,19 @@ static LONG one(const struct PcpFrag *f, const UWORD *stock, const UWORD *slo, W
             due = m; m = 0; z = 0; cl = a->line;
         }
         if (due && a->h) { BASE(cl, due & ~z); due = 0; }
-        k = (a->reg - 0x180) >> 1;
-        if (a->lo == PCP_REST && !(z >> k & 1)) {   /* back at the base: no base due on the next line */
-            PUT(cl, a->h, a->reg, stock[k], aga && slo ? slo[k] : 0, 0);
-            m &= ~(1UL << k);
-            continue;
+        k = (a->reg - 0x180) >> 1; bit = 1UL << k;
+        if (a->lo == PCP_REST) {
+            if (!(z & bit)) {   /* back at the base: no base due on the next line */
+                PUT(cl, a->h, a->reg, stock[k], aga && slo ? slo[k] : 0, 0);
+                m &= ~bit;
+                continue;
+            }
+            PUT(cl, a->h, a->reg, zv[k], zl[k], zs[k]);
+        } else {
+            PUT(cl, a->h, a->reg, a->val, a->lo & lm, a);
+            if (!a->h) { z |= bit; zv[k] = a->val; zl[k] = a->lo & lm; zs[k] = a; }
         }
-        if (a->lo == PCP_REST) PUT(cl, a->h, a->reg, zv[k], zl[k], zs[k]);
-        else {
-            PUT(cl, a->h, a->reg, a->val, aga ? a->lo : 0, a);
-            if (!a->h) { z |= 1UL << k; zv[k] = a->val; zl[k] = aga ? a->lo : 0; zs[k] = a; }
-        }
-        m |= 1UL << k;
+        m |= bit;
     }
     if (due) BASE(cl, due & ~z);
     if (m) BASE(cl + 1, m);
@@ -328,8 +332,11 @@ LONG pcpCount(const struct PcpEnt *t, LONG tn)
     if (!tn) return n;
     wait1(t, 1, &at);
     n += t->lo ? 6 : 3;   /* WAIT, PCP_MARK, MOVE, the LOCT three */
-    for (p = t + 1; p < pe; p++) {
-        if (WAITS(p, at)) { at = p->h; n++; }
+    WORD l, pl = t->line;   /* WAITS with the entry before in registers */
+    UWORD h, ph = t->h;
+    for (p = t + 1; p < pe; p++, pl = l, ph = h) {
+        l = p->line; h = p->h;
+        if (l != pl || (h != ph && h != at)) { at = h; n++; }
         if (p->lo) { at += 4 * PCP_MOVE; n += 4; } else { at += PCP_MOVE; n++; }
     }
     return n;
@@ -358,12 +365,14 @@ static LONG copFill(struct CopIns *d, const struct CopIns *wt, WORD wv, WORD wh,
                     const struct PcpEnt *p, const struct PcpEnt *pe, UWORD b, UWORD bm, WORD m0, WORD m1, UWORD at)
 {
     WORD bv = wt->VWAITPOS - wv, bh = wt->HWAITPOS - wh, ba = mt->DESTADDR - (WORD)ma, wo = wt->OpCode, mo = mt->OpCode;
-    WORD r106 = 0x106 + ba, x;
+    WORD r106 = 0x106 + ba, x, l, pl = p[-1].line, sp = m0 <= m1;   /* sp: a SPRES range (else its test never holds) */
+    UWORD h, ph = p[-1].h;   /* WAITS with the entry before in registers */
     LONG n = 0;   /* a count, not d - start: that is a divide by 6 */
-    for (; p < pe; p++) {
-        if (WAITS(p, at)) { at = p->h; d->OpCode = wo; d->VWAITPOS = p->line + bv; d->HWAITPOS = p->h + bh; d++; n++; }
+    for (; p < pe; p++, pl = l, ph = h) {
+        l = p->line; h = p->h;
+        if (l != pl || (h != ph && h != at)) { at = h; d->OpCode = wo; d->VWAITPOS = l + bv; d->HWAITPOS = h + bh; d++; n++; }
         at += p->lo ? 4 * PCP_MOVE : PCP_MOVE;
-        if (p->line > m1 && p[-1].line >= m0 && p[-1].line <= m1) { MV(r106, b); at += PCP_MOVE; }
+        if (sp && l > m1 && pl >= m0 && pl <= m1) { MV(r106, b); at += PCP_MOVE; }
         MV(p->reg + ba, p->val);
         if (p->lo) {
             x = p->line >= m0 && p->line <= m1 ? bm : b;
