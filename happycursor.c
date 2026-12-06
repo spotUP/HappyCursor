@@ -159,7 +159,9 @@ static UBYTE rbExcl;                /* rbPen is ours alone (ObtainPen); else it 
    rainbow. Before, the main loop erased such a cell every frame and the patches never drew it, so CygnusEd's own
    cursor showed after a typed character with EDITORS=ON RAINBOW on RTG (SW-9b-2a, rig 32, 2026-12-04) */
 static struct Screen *rbNo;
-#define RBWAIT(scr) (cfg.rainbow && rbScr != (scr) && rbNo != (scr))   /* the patch leaves the draw to the main loop */
+static struct Screen *rbPic;   /* a Super Type picture shows here (pcpPicture): plain cursor, our rainbow entries out */
+#define RBOFF(scr) (rbNo == (scr) || rbPic == (scr))   /* no rainbow on this screen */
+#define RBWAIT(scr) (cfg.rainbow && rbScr != (scr) && !RBOFF(scr))   /* the patch leaves the draw to the main loop */
 static LONG rbAcc;                  /* rbSteps: hop-scaled ticks toward the next step */
 static WORD jt;                     /* JUMP phase, ticks into the hop */
 static struct UCopList *rbList;     /* our own list: the screen's pen (mid-line restore), or no UCopShare slot */
@@ -1416,7 +1418,7 @@ static void draw(struct Rec *r, int active)
     if (cfg.style == LINE && wd < r->gw) x1 = x + wd - 1;
     if (cfg.style == UNDERLINE && wd < r->gh) y0 = y1 - wd + 1;
     if (cfg.jump && active && (!cfg.still || !r->typed)) hopShape(&lift, &sq);   /* TYPING=STILL: on the ground until STILLHOLD ticks after the last write */
-    if (cfg.rainbow && active && (pen = rbAcquire(w->WScreen, r->bg)) >= 0) {
+    if (cfg.rainbow && active && rbPic != w->WScreen && (pen = rbAcquire(w->WScreen, r->bg)) >= 0) {
         /* the band is the cursor's whole travel; its bars scroll up and down in it (BARS=SCROLL) or ride with the hop (BARS=JUMP) */
         struct ViewPort *vp = &w->WScreen->ViewPort;
         WORD hs = (vp->Modes & SUPERHIRES) ? 2 : (vp->Modes & HIRES) ? 1 : 0;
@@ -1995,7 +1997,10 @@ static void run(void)
         sgPoll(act);
         guessPoll(act);
         edPoll(act, vb);   /* SW-9c K2 */
-        if (!cfg.rainbow) rbRemove();
+        /* the rainbow yields to a Super Type picture on the active screen (owner 2026-12-06; rainbow over a picture
+           is post-1.0): our entries leave the share, the cursor draws plain; it comes back when the picture ends */
+        rbPic = cfg.rainbow && act && pcpPicture(&act->WScreen->ViewPort) ? act->WScreen : NULL;
+        if (!cfg.rainbow || (rbPic && rbScr == rbPic)) rbRemove();
         else if (RBHAVE && (n = rbSteps(&rbAcc, &rbCount, d, cfg.hop, cfg.speed))) {   /* scroll the rainbow, at HOP's pace */
             step = 1;
             if (cfg.bars == BARS_JUMP) { for (rbShift += n << 2; rbShift >= WHEEL; rbShift -= WHEEL) ; }   /* a full turn in 48 steps */
@@ -2025,11 +2030,11 @@ static void run(void)
                drawn, as the mask */
             r->off = !want && r->api && r->own && r->appOn;
             if (r->hold > 0) r->hold -= d;
-            if (r->drawn && r->rb != (active && cfg.rainbow && rbNo != rw->WScreen)) erase(r);   /* moved in or out of rainbow */
+            if (r->drawn && r->rb != (active && cfg.rainbow && !RBOFF(rw->WScreen))) erase(r);   /* moved in or out of rainbow */
             if ((want || r->off) && (!r->drawn || cfg.jump || rbStale || r->live || r->own)) {   /* a jumping cursor is redrawn when its shape moves */
                 draw(r, active);
                 if (fbWarn && !r->api) { fbWarn = 0; if (!cfg.quiet) colorWarn(r); }
-                if (cfg.rainbow && active && !r->rb && !warned && !r->api && !cfg.quiet) {
+                if (cfg.rainbow && active && !r->rb && rbPic != rw->WScreen && !warned && !r->api && !cfg.quiet) {
                     warned = 1;   /* RTG or no free pen: plain blink; tell the shell once */
                     conWrite(r, "HappyCursor: RAINBOW needs a native chipset screen, plain blink\n", -1);
                 }

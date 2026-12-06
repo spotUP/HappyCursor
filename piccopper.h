@@ -1,4 +1,4 @@
-/* copied unchanged from spotUP/SuperType piccopper.h at commit 09055a4: the one registry writer, edit it there and copy it again */
+/* copied unchanged from spotUP/SuperType piccopper.h at commit 9c25b1b: the one registry writer, edit it there and copy it again */
 /* piccopper.h -- the one writer of a ViewPort's UCopIns, shared through the "UCopShare" registry (plan 11.3, 11.8).
    Each program that wants copper colour (Super Type's picture follower and rainbow, later Happy Cursor) owns one
    fragment: a list of scanline entries. The merge of all fragments is the one user copper list on the ViewPort.
@@ -15,6 +15,7 @@
 #define PCP_LO 0x8000     /* in PcpEnt.lo: lo & 0xfff holds the low 4 bits per gun (AGA 24-bit) */
 #define PCP_REST 0x4000   /* PcpEnt.lo exactly this, h > 0: put back what the line has at h 0 (val ignored) */
 #define PCP_SPRES 0x8000  /* in PcpSlot.spres: the client owns BPLCON3 SPRES (bits 7-6 of spres) on its lines */
+#define PCP_PICTURE "SuperType picture"   /* the picture follower's process name (pcpPicture) */
 #define PCP_MOVE 4        /* colour clocks one copper MOVE takes (8 low resolution pixels, 16 hires): a strip's width */
 /* the beam position in low resolution pixels of screen column x; diw = the display window's left edge (DIWSTRT
    bits 7-0, pcpRes), res 0 lores, 1 hires, 2 super hires. A CWAIT's h is this / 2 with bit 0 ignored, so the
@@ -131,6 +132,9 @@ WORD pcpOpen(struct ViewPort *vp);
 WORD pcpSet(WORD slot, const struct PcpEnt *e, LONG n);
 /* 1 when the merged list is no longer on the ViewPort (another program put its own there, or removed ours) */
 WORD pcpLost(void);
+/* 1 when a Super Type picture shows on vp: a slot of the registry there, owned by the process PCP_PICTURE, has
+   entries. Happy Cursor drops its rainbow while it does (owner 2026-12-06: rainbow over a picture is post-1.0) */
+WORD pcpPicture(struct ViewPort *vp);
 /* the slot's colour leaves (the base comes back); the last client out puts back the old UCopIns and frees the
    registry */
 void pcpClose(WORD slot);
