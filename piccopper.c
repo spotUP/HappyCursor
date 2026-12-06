@@ -1,4 +1,4 @@
-/* copied unchanged from spotUP/SuperType piccopper.c at commit 9d50ef6: the one registry writer, edit it there and copy it again */
+/* copied unchanged from spotUP/SuperType piccopper.c at commit c5ed924: the one registry writer, edit it there and copy it again */
 /* piccopper.c -- fragments to one user copper list, shared through the "UCopShare" registry (plan 11.3, 11.8).
  *  - a client takes one of 4 slots (pcpOpen) and states its colour as entries (line, h, register, value, AGA low
  *    nibbles) (pcpSet);
@@ -18,6 +18,8 @@
  * there (another fragment's line-wide colour, else the base). shortcut: a colour another fragment set at h > 0
  * earlier on that line is not restored (no client needs it; resolve per h if one does). Strips (option D): entries on one line h
  * PCP_MOVE apart get one WAIT and back-to-back MOVEs (pcpWait); the repeated strip rows are not shared (coprep).
+ * A put-back run whose MOVEs would cover another fragment's WAITs on that line goes after that fragment's last such
+ * entry (Super Type's picture edge and Happy Cursor's rainbow band on one line: the band keeps its width).
  */
 #ifdef PCP_HOST
 typedef unsigned short UWORD; typedef short WORD; typedef int LONG; typedef unsigned int ULONG;
@@ -69,6 +71,23 @@ static WORD lines(const struct PcpFrag *f)
 #define BASE(L, m) do { WORD b_; for (b_ = 0; b_ < 32; b_++) if ((m) >> b_ & 1) \
     PUT(L, 0, 0x180 + 2 * b_, stock[b_], aga && slo ? slo[b_] : 0); } while (0)
 
+/* where fragment w's put-back run at its (line, h) goes: past every other fragment's entry on that line that the
+   run's MOVEs would still be busy over (its WAIT would pass late and the band it draws get no width), else h.
+   shortcut: counts 4 MOVEs per entry on AGA (a LOCT pair) even when the colour needs none, a little late at worst */
+static UWORD after(const struct PcpEnt **i, const struct PcpEnt **ie, WORD nf, WORD w, WORD aga)
+{
+    const struct PcpEnt *p;
+    WORD L = i[w]->line, k;
+    UWORD t = i[w]->h, o, run = 0;
+    for (p = i[w]; p < ie[w] && p->line == L && p->h == t; p++) if (p->lo == PCP_REST) run += PCP_MOVE * (aga ? 4 : 1);
+    do {
+        o = t;
+        for (k = 0; k < nf; k++) if (k != w)
+            for (p = i[k]; p < ie[k] && p->line == L; p++) if (p->h > t && p->h < t + run) t = p->h;
+    } while (t != o);
+    return t;
+}
+
 LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD *slo, WORD aga, struct PcpEnt *out,
               LONG max)
 {
@@ -78,8 +97,8 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
     struct PcpEnt *q = out, *qe = out + max;
     LONG o = 0;   /* the count: q - out is a divide, no __divs in this link */
     WORD nl[PCP_SLOTS], k, w, L, cl = -1;
-    ULONG m = 0, due = 0, g, z = 0;   /* z: the registers an entry set at h 0 of line cl, colour in zv/zl */
-    UWORD H, r, zv[32], zl[32];
+    ULONG m = 0, due = 0, g, z = 0, d = 0;   /* z: the registers an entry set at h 0 of line cl, colour in zv/zl */
+    UWORD H, r, zv[32], zl[32], v, lo, t = 0, dh = 0, dv[32], dl[32];   /* d: put-backs moved to h dh of line cl */
     const struct PcpEnt *a;
     if (nf > PCP_SLOTS) return -1;
     for (k = 0; k < nf; k++) { i[k] = f[k].e; ie[k] = f[k].e + f[k].n; nl[k] = lines(&f[k]); }
@@ -89,13 +108,17 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
         L = 0x7fff; H = 0xffff;
         for (k = 0; k < nf; k++)
             if (AT(k) && (AT(k)->line < L || (AT(k)->line == L && AT(k)->h < H))) { L = AT(k)->line; H = AT(k)->h; }
+        if (d && (L != cl || H > dh)) {   /* the moved put-backs, after the other fragment's entries at dh */
+            for (k = 0; k < 32; k++) if (d >> k & 1) PUT(cl, dh, 0x180 + 2 * k, dv[k], dl[k]);
+            d = 0; dh = 0;
+        }
         if (L == 0x7fff) break;
         if (L != cl) {   /* a new line: m (what line cl set) is due for the base here, or on cl + 1 after a gap */
             if (m && cl + 1 < L) { BASE(cl + 1, m); m = 0; }
             due = m; m = 0; z = 0; cl = L;
         }
         if (due && H) { BASE(L, due); due = 0; }   /* nothing at h 0 on this line: the base comes first */
-        g = 0;
+        g = 0; t = 0;
         for (;;) {   /* the registers at (L, H), lowest first; per register the fragment with the fewest lines */
             r = 0xffff; w = -1;
             for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg < r) r = AT(k)->reg;
@@ -103,8 +126,11 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
             for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg == r && (w < 0 || nl[k] < nl[w])) w = k;
             a = AT(w); k = (r - 0x180) >> 1;
             if (a->lo == PCP_REST) {   /* h > 0 (pcpValid): the colour h 0 of this line gave the register */
-                if (z >> k & 1) PUT(L, H, r, zv[k], zl[k]);
-                else PUT(L, H, r, stock[k], aga && slo ? slo[k] : 0);
+                v = z >> k & 1 ? zv[k] : stock[k];
+                lo = z >> k & 1 ? zl[k] : aga && slo ? slo[k] : 0;
+                if (!t) t = after(i, ie, nf, w, aga);
+                if (t > H) { d |= 1UL << k; dv[k] = v; dl[k] = lo; if (t > dh) dh = t; }
+                else PUT(L, H, r, v, lo);
             } else {
                 PUT(L, H, r, a->val, aga ? a->lo : 0);
                 if (!H) { z |= 1UL << k; zv[k] = a->val; zl[k] = aga ? a->lo : 0; }

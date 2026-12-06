@@ -1,4 +1,4 @@
-/* copied unchanged from spotUP/SuperType piccopper.h at commit 9d50ef6: the one registry writer, edit it there and copy it again */
+/* copied unchanged from spotUP/SuperType piccopper.h at commit c5ed924: the one registry writer, edit it there and copy it again */
 /* piccopper.h -- the one writer of a ViewPort's UCopIns, shared through the "UCopShare" registry (plan 11.3, 11.8).
    Each program that wants copper colour (Super Type's picture follower and rainbow, later Happy Cursor) owns one
    fragment: a list of scanline entries. The merge of all fragments is the one user copper list on the ViewPort.
@@ -64,7 +64,8 @@ WORD pcpValid(const struct PcpEnt *e, LONG n);
    lower index); a register an entry set and no entry sets at h 0 of the next line gets stock[(reg - 0x180) / 2]
    there, with lo slo[...] (NULL: 0; the AGA low nibbles of a stock colour that is not a 12-bit one). aga 0: every lo
    becomes 0 (never written). A winning PCP_REST entry gets the register's h 0 colour on its line (never PCP_REST in
-   out). Sorted by (line, h). Returns the count, -1 when max is too small (2 * all entries is
+   out); a put-back run whose MOVEs would cover another fragment's later entries on that line moves to the h of
+   the last of those, after them. Sorted by (line, h). Returns the count, -1 when max is too small (2 * all entries is
    always enough). */
 LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD *slo, WORD aga, struct PcpEnt *out,
               LONG max);
