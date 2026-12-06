@@ -1,9 +1,10 @@
 /* piccopper.c -- fragments to one user copper list, shared through the "UCopShare" registry (plan 11.3, 11.8).
  *  - a client takes one of 4 slots (pcpOpen) and states its colour as entries (line, h, register, value, AGA low
  *    nibbles) (pcpSet);
- *  - every change merges all fragments: per line, h and register the fragment with the fewest lines wins (a cursor
- *    beats a picture); an entry at h > 0 is dropped when a fragment with fewer lines set that register at h 0 of the
- *    line (an own-pen cursor's line-wide colour beats the picture's pen run at the window's column); a register goes back to the base on the line after the last entry that set it, so a
+ *  - every change merges all fragments: per line, h and register the fragment of the highest priority class wins
+ *    (version 6: picture > console row > band), then the one with the fewest lines (a cursor beats a rainbow); an
+ *    entry at h > 0 is dropped when a higher fragment holds that register there (set it at h 0 of the line, or at
+ *    an earlier h > 0 not yet put back); a line over PCP_LINEMOVES drops its band entries first; a register goes back to the base on the line after the last entry that set it, so a
  *    fragment that leaves never leaves its colour behind;
  *  - the merged table is compared with the installed one: same = nothing stored; same keys = the values are
  *    written in place into the user CopIns and the hardware lists after PCP_MARK (as rbCopper's poke, so a
@@ -110,12 +111,27 @@ static UWORD lowReg(const struct PcpEnt **i, const struct PcpEnt **ie, WORD nf, 
     return r;
 }
 
-/* of the fragments holding register r at (L, H), the one with the fewest lines (the first on a tie) */
-static WORD winner(const struct PcpEnt **i, const struct PcpEnt **ie, const WORD *nl, WORD nf, WORD L, UWORD H, UWORD r)
+/* of the fragments holding register r at (L, H), the highest rank (class, then fewest lines; the first on a tie) */
+static WORD winner(const struct PcpEnt **i, const struct PcpEnt **ie, const LONG *rk, WORD nf, WORD L, UWORD H, UWORD r)
 {
     WORD k, w = -1;
-    for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg == r && (w < 0 || nl[k] < nl[w])) w = k;
+    for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg == r && (w < 0 || rk[k] > rk[w])) w = k;
     return w;
+}
+
+/* line L's MOVE budget: over PCP_LINEMOVES with a fragment above band class on it, the band fragments skip the
+   line (1 when any did). shortcut: counts 4 MOVEs per entry on AGA (as after) and drops whole band lines, not just
+   enough of them; depends on the keys only, so pcpFill's fast path keeps the same drops */
+static WORD budget(const struct PcpEnt **i, const struct PcpEnt **ie, const struct PcpFrag *f, WORD nf, WORD L, WORD aga)
+{
+    const struct PcpEnt *p;
+    LONG c = 0;
+    WORD k, hi = 0, cut = 0;
+    for (k = 0; k < nf; k++)
+        for (p = i[k]; p < ie[k] && p->line == L; p++) { c += aga ? 4 : 1; if (f[k].cls > PCP_CLS_BAND) hi = 1; }
+    if (!hi || c <= PCP_LINEMOVES) return 0;
+    for (k = 0; k < nf; k++) if (f[k].cls == PCP_CLS_BAND) while (AT(k) && AT(k)->line == L) { i[k]++; cut = 1; }
+    return cut;
 }
 
 static void skipReg(const struct PcpEnt **i, const struct PcpEnt **ie, WORD nf, WORD L, UWORD H, UWORD r)
@@ -132,15 +148,17 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
     const struct PcpEnt *i[PCP_SLOTS], *ie[PCP_SLOTS];
     struct PcpEnt *q = out, *qe = out + max;
     LONG o = 0;   /* the count: q - out is a divide, no __divs in this link */
-    WORD nl[PCP_SLOTS], k, w, L, cl = -1;
-    ULONG m = 0, due = 0, g, z = 0, d = 0;   /* z: the registers an entry set at h 0 of line cl, colour in zv/zl */
+    WORD k, w, L, cl = -1;
+    ULONG m = 0, due = 0, g, z = 0, d = 0, hm = 0, hx = 0;   /* hx: hm bits held by an h > 0 entry */
+      /* z: the registers an entry set at h 0 of line cl, colour in zv/zl */
     UWORD H, r, zv[32], zl[32], v, lo, t = 0, dh = 0, dv[32], dl[32];   /* d: put-backs moved to h dh of line cl */
-    WORD zn[32];   /* the lines of the fragment that won register k at h 0 of line cl */
+    LONG rk[PCP_SLOTS], zr[32], hr[32];   /* rank per fragment; of the h 0 winner of register k; of its holder (hm) */
     const struct PcpEnt *a, *zs[32], *ds[32];   /* the entries zv and dv came from (NULL: the base) */
     if (nf > PCP_SLOTS) return -1;
-    for (k = 0; k < nf; k++) { i[k] = f[k].e; ie[k] = f[k].e + f[k].n; nl[k] = lines(&f[k]); }
+    for (k = 0; k < nf; k++) { i[k] = f[k].e; ie[k] = f[k].e + f[k].n; rk[k] = ((LONG)f[k].cls << 15) + 0x7fff - lines(&f[k]); }
     for (;;) {
         nextKey(i, ie, nf, &L, &H);
+        if (L != cl && L != 0x7fff && budget(i, ie, f, nf, L, aga)) nextKey(i, ie, nf, &L, &H);
         if (d && (L != cl || H > dh)) {   /* the moved put-backs, after the other fragment's entries at dh */
             for (k = 0; k < 32; k++) if (d >> k & 1) PUT(cl, dh, 0x180 + 2 * k, dv[k], dl[k], ds[k]);
             d = 0; dh = 0;
@@ -148,24 +166,30 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
         if (L == 0x7fff) break;
         if (L != cl) {   /* a new line: m (what line cl set) is due for the base here, or on cl + 1 after a gap */
             if (m && cl + 1 < L) { BASE(cl + 1, m); m = 0; }
-            due = m; m = 0; z = 0; cl = L;
+            due = m; m = 0; z = 0; hm = hx = 0; cl = L;
         }
         if (due && H) { BASE(L, due); due = 0; }   /* nothing at h 0 on this line: the base comes first */
         g = 0; t = 0;
-        for (;;) {   /* the registers at (L, H), lowest first; per register the fragment with the fewest lines */
+        for (;;) {   /* the registers at (L, H), lowest first; per register the highest-ranked fragment */
             r = lowReg(i, ie, nf, L, H);
             if (r == 0xffff) break;
-            w = winner(i, ie, nl, nf, L, H, r);
+            w = winner(i, ie, rk, nf, L, H, r);
             a = AT(w); k = (r - 0x180) >> 1;
-            if (a->lo == PCP_REST) {   /* h > 0 (pcpValid): the colour h 0 of this line gave the register */
+            if (a->lo == PCP_REST && hx >> k & 1 && hr[k] > rk[w]) {
+                /* a higher fragment's h > 0 colour holds the register (a band end inside the picture): it puts back */
+            } else if (a->lo == PCP_REST) {   /* h > 0 (pcpValid): the colour h 0 of this line gave the register */
+                hx &= ~(1UL << k);
+                if (z >> k & 1) hr[k] = zr[k]; else hm &= ~(1UL << k);   /* the h 0 winner holds it again */
                 v = z >> k & 1 ? zv[k] : stock[k];
                 lo = z >> k & 1 ? zl[k] : aga && slo ? slo[k] : 0;
                 if (!t) t = after(i, ie, nf, w, aga);
                 if (t > H) { d |= 1UL << k; dv[k] = v; dl[k] = lo; ds[k] = z >> k & 1 ? zs[k] : 0; if (t > dh) dh = t; }
                 else PUT(L, H, r, v, lo, z >> k & 1 ? zs[k] : 0);
-            } else if (!H || !(z >> k & 1) || zn[k] >= nl[w]) {   /* a fewer-lines fragment's h 0 colour wins the line */
+            } else if (!H || !(hm >> k & 1) || rk[w] >= hr[k]) {   /* a higher holder's colour wins the line */
                 PUT(L, H, r, a->val, aga ? a->lo : 0, a);
-                if (!H) { z |= 1UL << k; zv[k] = a->val; zl[k] = aga ? a->lo : 0; zn[k] = nl[w]; zs[k] = a; }
+                hm |= 1UL << k; hr[k] = rk[w];
+                if (H) hx |= 1UL << k;
+                if (!H) { z |= 1UL << k; zv[k] = a->val; zl[k] = aga ? a->lo : 0; zr[k] = rk[w]; zs[k] = a; }
             }
             g |= 1UL << k;
             skipReg(i, ie, nf, L, H, r);
@@ -393,7 +417,7 @@ static WORD commit(struct UCopShare *s, WORD fast)
     if (!s->vp) return PCP_FAIL;   /* dropped: the screen is gone */
     if (!pcpOurs(s->vp->UCopIns, s->list)) return PCP_YIELD;   /* before the merge: a retry every look stays cheap */
     for (k = 0; k < PCP_SLOTS; k++)
-        if (s->slot[k].owner && s->slot[k].n) { f[nf].e = s->slot[k].e; f[nf].n = s->slot[k].n; max += 2 * f[nf].n; nf++; }
+        if (s->slot[k].owner && s->slot[k].n) { f[nf].e = s->slot[k].e; f[nf].n = s->slot[k].n; f[nf].cls = s->slot[k].cls; max += 2 * f[nf].n; nf++; }
     for (k = 0; k < 32; k++) {   /* the base: 24-bit on V39 (an AGA pen's low nibbles come back too), else 12-bit */
         slo[k] = 0;
         if (GfxBase->LibNode.lib_Version < 39) { c = GetRGB4(s->vp->ColorMap, k); stock[k] = c > 0xfff ? 0 : (UWORD)c; continue; }
@@ -466,7 +490,7 @@ WORD pcpOpen(struct ViewPort *vp)
         InitSemaphore(&s->sem);
         AddPort(&s->mp);
     }
-    if (s && (k = pcpJoin(s->version, s->vp, vp, s->slot)) >= 0) s->slot[k].owner = FindTask(NULL);   /* v1: -1, untouched */
+    if (s && (k = pcpJoin(s->version, s->vp, vp, s->slot)) >= 0) { s->slot[k].owner = FindTask(NULL); s->slot[k].cls = PCP_CLS_BAND; }   /* v1: -1, untouched; a reused slot starts as a band */
     Permit();
     return k;
 }
@@ -561,6 +585,16 @@ void pcpSpres(WORD k, UWORD spres)
     if (!s || k < 0 || k >= PCP_SLOTS || !s->slot[k].owner) return;
     ObtainSemaphore(&s->sem);
     s->slot[k].spres = spres;
+    ReleaseSemaphore(&s->sem);
+}
+
+void pcpClass(WORD k, UWORD cls)
+{
+    struct UCopShare *s = share();
+    if (!s || k < 0 || k >= PCP_SLOTS || !s->slot[k].owner) return;
+    ObtainSemaphore(&s->sem);
+    s->slot[k].cls = cls;
+    dropSrc(s);   /* the winners change with the class: the next pcpSet merges, no fast path */
     ReleaseSemaphore(&s->sem);
 }
 
