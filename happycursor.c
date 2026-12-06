@@ -253,7 +253,7 @@ LONG entry(void)
             struct CommandLineInterface *cli = BADDR(me->pr_CLI);
             struct TagItem tags[] = {
                 { NP_Seglist, 0 }, { NP_FreeSeglist, TRUE }, { NP_Name, (ULONG)PORTNAME },
-                { NP_Priority, 1 }, { NP_Cli, FALSE }, { NP_Input, 0 }, { NP_Output, 0 },
+                { NP_Priority, 0 }, { NP_Cli, FALSE }, { NP_Input, 0 }, { NP_Output, 0 },
                 /* the default 4000 bytes do not hold RethinkDisplay (MrgCop) under rbCopper plus our frames */
                 { NP_StackSize, 16384 },
                 { NP_CloseInput, FALSE }, { NP_CloseOutput, FALSE }, { TAG_DONE, 0 } };

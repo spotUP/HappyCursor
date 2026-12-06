@@ -1,14 +1,14 @@
-/* copied unchanged from spotUP/SuperType piccopper.h at commit d878f79: the one registry writer, edit it there and copy it again */
+/* copied unchanged from spotUP/SuperType piccopper.h at commit 09055a4: the one registry writer, edit it there and copy it again */
 /* piccopper.h -- the one writer of a ViewPort's UCopIns, shared through the "UCopShare" registry (plan 11.3, 11.8).
    Each program that wants copper colour (Super Type's picture follower and rainbow, later Happy Cursor) owns one
    fragment: a list of scanline entries. The merge of all fragments is the one user copper list on the ViewPort.
-   The registry layout below is frozen at PCP_VERSION 4: another program carries its own copy of this code. A
-   registry of another version (version 1 had no h, no lo; version 2 no per-slot SPRES; version 3 no PCP_REST) is
-   left alone: pcpOpen refuses it. */
+   The registry layout below is frozen at PCP_VERSION 5: another program carries its own copy of this code. A
+   registry of another version (version 1 had no h, no lo; version 2 no per-slot SPRES; version 3 no PCP_REST;
+   version 4 no src) is left alone: pcpOpen refuses it. */
 #ifndef PICCOPPER_H
 #define PICCOPPER_H
 
-#define PCP_VERSION 4
+#define PCP_VERSION 5
 #define PCP_SLOTS 4
 #define PCP_PORT "UCopShare"
 #define PCP_MARK 0x5543   /* MOVE to 0x1fe (no-op register) before the first entry: finds the list in the hardware one */
@@ -66,9 +66,16 @@ WORD pcpValid(const struct PcpEnt *e, LONG n);
    becomes 0 (never written). A winning PCP_REST entry gets the register's h 0 colour on its line (never PCP_REST in
    out); a put-back run whose MOVEs would cover another fragment's later entries on that line moves to the h of
    the last of those, after them. Sorted by (line, h). Returns the count, -1 when max is too small (2 * all entries is
-   always enough). */
+   always enough). src (NULL: none, else room for max): per out entry the fragment entry its value came from, NULL
+   for the base (pcpFill). */
 LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD *slo, WORD aga, struct PcpEnt *out,
-              LONG max);
+              LONG max, const struct PcpEnt **src);
+/* pcpMerge's values again, from the fragments as they are now, into its table t (tn entries) with its src: equal to
+   a new merge while every fragment keeps its (line, h, reg, PCP_REST) places (pcpSame), so an entry the merge
+   dropped stays dropped */
+void pcpFill(struct PcpEnt *t, const struct PcpEnt *const *src, LONG tn, const UWORD *stock, const UWORD *slo, WORD aga);
+/* 1 when a and b (n entries each) have the same line, h, reg and PCP_REST at every index */
+WORD pcpSame(const struct PcpEnt *a, const struct PcpEnt *b, LONG n);
 /* 1 when build gives entry i of table t its own CWAIT: a new line, or an h that is neither the last entry's nor the
    colour clock the copper reaches by itself after the MOVEs before it (strips: one WAIT, then back-to-back MOVEs).
    *at: the caller's running beam position, set here from entry 0 on (counts PCP_MARK and the LOCT pair) */
@@ -102,6 +109,8 @@ struct UCopShare {
     ULONG count;                    /* raised on every install (new list) */
     struct PcpEnt *tab;             /* the merged table list was built from (MEMF_PUBLIC, tcap entries) */
     LONG tn, tcap;
+    const struct PcpEnt **src;      /* per tab entry the slot entry (slot e) its value came from, NULL the base; tcap
+                                       room; NULL when the slots moved since the merge (pcpSet's fast path, pcpFill) */
     WORD m0, m1;                    /* the SPRES client's lines and bits (pcpRange with b 0) list was built with */
     UWORD bm;
     struct PcpSlot slot[PCP_SLOTS];
