@@ -1,4 +1,4 @@
-/* copied unchanged from spotUP/SuperType piccopper.h at commit a65b389: the one registry writer, edit it there and copy it again */
+/* copied unchanged from spotUP/SuperType piccopper.h at commit 9d50ef6: the one registry writer, edit it there and copy it again */
 /* piccopper.h -- the one writer of a ViewPort's UCopIns, shared through the "UCopShare" registry (plan 11.3, 11.8).
    Each program that wants copper colour (Super Type's picture follower and rainbow, later Happy Cursor) owns one
    fragment: a list of scanline entries. The merge of all fragments is the one user copper list on the ViewPort.
@@ -20,6 +20,13 @@
    bits 7-0, pcpRes), res 0 lores, 1 hires, 2 super hires. A CWAIT's h is this / 2 with bit 0 ignored, so the
    copper grid (where a run of MOVEs can start) is where this is a multiple of 4 (Happy Cursor's copgeo.h diwLeft) */
 #define PCP_BEAMX(diw, x, res) ((diw) + ((x) >> (res)))
+/* low resolution pixels from a WAIT's position to the first pixel the MOVE after it colours: the WAIT wakes and the
+   MOVE lands 2 colour clocks later. Chipset timing, the same on OCS/ECS/AGA and in every mode (Happy Cursor lead.h
+   LEAD, measured on AGA; KS 1.3 rig 34 strips were 4 lores late without it) */
+#define PCP_LEAD 4
+/* the CWAIT h (colour clocks, on the copper grid) whose next MOVE colours from screen column x on: for the strips
+   (follower fShow), whose first column picBlit snaps to beam x = 0 mod 4, so the colour starts exactly there */
+#define PCP_WAITH(diw, x, res) ((UWORD)((PCP_BEAMX(diw, x, res) - PCP_LEAD) >> 1) & ~1)
 
 /* one entry: on scanline line from beam position h, colour register reg (0x180..0x1be) gets the 12-bit value val.
    line: a screen row (ViewPort row as CWAIT takes it in a UCopList), never halved on LACE. Graphics puts the wait
@@ -45,7 +52,7 @@ struct PcpSlot { struct Task *owner; struct PcpEnt *e; LONG n, cap; UWORD spres;
 /* one copper instruction: op 0 CWAIT (a line, v h), 1 CMOVE (a register, v value) */
 struct PcpCop { UWORD op, a, v; };
 
-enum { PCP_SAME, PCP_LIGHT, PCP_HEAVY, PCP_FAIL, PCP_NOMEM };   /* PCP_NOMEM: not installed for lack of memory */
+enum { PCP_SAME, PCP_LIGHT, PCP_HEAVY, PCP_FAIL, PCP_NOMEM, PCP_YIELD };   /* PCP_NOMEM: not installed for lack of memory; PCP_YIELD: another program's UCopIns is on the ViewPort, retry later */
 
 /* pure part, no Amiga calls (host test tests/pcptest.c) */
 /* first free slot, -1 when all PCP_SLOTS are taken */
@@ -108,9 +115,12 @@ WORD pcpRes(struct ViewPort *vp, WORD *diw);
 WORD pcpOpen(struct ViewPort *vp);
 /* slot's fragment becomes e[0..n-1] (copied). Then the merge: PCP_SAME nothing stored, PCP_LIGHT values written in
    place (user list and hardware lists), PCP_HEAVY a new list and one RethinkDisplay, PCP_NOMEM not installed
-   for lack of memory, PCP_FAIL not installed (bad entries, the screen dropped, or a foreign UCopIns on the ViewPort: we yield, never overwrite it;
-   a NULL UCopIns, another program's list removed, is taken back) */
+   for lack of memory, PCP_FAIL not installed (bad entries, the screen dropped), PCP_YIELD not installed (a foreign
+   UCopIns on the ViewPort: we yield, never overwrite it; the fragment is kept and a NULL UCopIns, another program's
+   list removed, is taken back by the next pcpSet: a wait, not a refusal) */
 WORD pcpSet(WORD slot, const struct PcpEnt *e, LONG n);
+/* 1 when the merged list is no longer on the ViewPort (another program put its own there, or removed ours) */
+WORD pcpLost(void);
 /* the slot's colour leaves (the base comes back); the last client out puts back the old UCopIns and frees the
    registry */
 void pcpClose(WORD slot);

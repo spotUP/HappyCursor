@@ -1,4 +1,4 @@
-/* copied unchanged from spotUP/SuperType piccopper.c at commit a65b389: the one registry writer, edit it there and copy it again */
+/* copied unchanged from spotUP/SuperType piccopper.c at commit 9d50ef6: the one registry writer, edit it there and copy it again */
 /* piccopper.c -- fragments to one user copper list, shared through the "UCopShare" registry (plan 11.3, 11.8).
  *  - a client takes one of 4 slots (pcpOpen) and states its colour as entries (line, h, register, value, AGA low
  *    nibbles) (pcpSet);
@@ -62,8 +62,8 @@ static WORD lines(const struct PcpFrag *f)
     return n;
 }
 
-#define PUT(L, H, R, V, O) do { if (o >= max) return -1; out[o].line = (L); out[o].h = (H); out[o].reg = (R); \
-    out[o].val = (V); out[o].lo = (O); o++; } while (0)
+#define PUT(L, H, R, V, O) do { if (q >= qe) return -1; q->line = (L); q->h = (H); q->reg = (R); \
+    q->val = (V); q->lo = (O); q++; o++; } while (0)
 
 /* the base at h 0 of line L for every register in mask m: the stock colour (an entry there would have won it) */
 #define BASE(L, m) do { WORD b_; for (b_ = 0; b_ < 32; b_++) if ((m) >> b_ & 1) \
@@ -72,14 +72,18 @@ static WORD lines(const struct PcpFrag *f)
 LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD *slo, WORD aga, struct PcpEnt *out,
               LONG max)
 {
-    LONG i[PCP_SLOTS], o = 0;
+    /* pointers, not LONG indices: on the 68000 every e[i] / out[o] is a 32-bit multiply call, and AT() runs about
+       20 times per entry (A500: 528 entries 0.68 s with indices, 0.36 s with pointers) */
+    const struct PcpEnt *i[PCP_SLOTS], *ie[PCP_SLOTS];
+    struct PcpEnt *q = out, *qe = out + max;
+    LONG o = 0;   /* the count: q - out is a divide, no __divs in this link */
     WORD nl[PCP_SLOTS], k, w, L, cl = -1;
     ULONG m = 0, due = 0, g, z = 0;   /* z: the registers an entry set at h 0 of line cl, colour in zv/zl */
     UWORD H, r, zv[32], zl[32];
     const struct PcpEnt *a;
     if (nf > PCP_SLOTS) return -1;
-    for (k = 0; k < nf; k++) { i[k] = 0; nl[k] = lines(&f[k]); }
-#define AT(k) (i[k] < f[k].n ? &f[k].e[i[k]] : (struct PcpEnt *)0)
+    for (k = 0; k < nf; k++) { i[k] = f[k].e; ie[k] = f[k].e + f[k].n; nl[k] = lines(&f[k]); }
+#define AT(k) (i[k] < ie[k] ? i[k] : (const struct PcpEnt *)0)
 #define KEY(k) (AT(k) && AT(k)->line == L && AT(k)->h == H)
     for (;;) {
         L = 0x7fff; H = 0xffff;
@@ -301,6 +305,7 @@ static WORD commit(struct UCopShare *s)
     ULONG c, g[3];
     WORD k, nf = 0, d, aga, m0, m1, j;
     if (!s->vp) return PCP_FAIL;   /* dropped: the screen is gone */
+    if (!pcpOurs(s->vp->UCopIns, s->list)) return PCP_YIELD;   /* before the merge: a retry every look stays cheap */
     for (k = 0; k < PCP_SLOTS; k++)
         if (s->slot[k].owner && s->slot[k].n) { f[nf].e = s->slot[k].e; f[nf].n = s->slot[k].n; max += 2 * f[nf].n; nf++; }
     for (k = 0; k < 32; k++) {   /* the base: 24-bit on V39 (an AGA pen's low nibbles come back too), else 12-bit */
@@ -329,7 +334,7 @@ static WORD commit(struct UCopShare *s)
             Forbid();
             /* a foreign list: yield, never overwrite it. NULL (a foreign list removed, ours with it) is ours again;
                s->old stays NULL: a list found at the first install is foreign, so old is never anything else */
-            if (!pcpOurs(s->vp->UCopIns, s->list)) d = PCP_FAIL;
+            if (!pcpOurs(s->vp->UCopIns, s->list)) d = PCP_YIELD;
             else s->vp->UCopIns = u ? u : s->old;
             Permit();
         }
@@ -364,6 +369,17 @@ WORD pcpOpen(struct ViewPort *vp)
     if (s && (k = pcpJoin(s->version, s->vp, vp, s->slot)) >= 0) s->slot[k].owner = FindTask(NULL);   /* v1: -1, untouched */
     Permit();
     return k;
+}
+
+WORD pcpLost(void)
+{
+    struct UCopShare *s = share();
+    WORD r;
+    if (!s) return 0;
+    ObtainSemaphore(&s->sem);   /* commit sets UCopIns and list apart: never read between the two */
+    r = s->vp && s->list && s->vp->UCopIns != s->list;
+    ReleaseSemaphore(&s->sem);
+    return r;
 }
 
 WORD pcpSet(WORD k, const struct PcpEnt *e, LONG n)
