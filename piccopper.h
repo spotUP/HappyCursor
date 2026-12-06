@@ -1,9 +1,9 @@
 /* piccopper.h -- the one writer of a ViewPort's UCopIns, shared through the "UCopShare" registry (plan 11.3, 11.8).
    Each program that wants copper colour (Super Type's picture follower and rainbow, later Happy Cursor) owns one
    fragment: a list of scanline entries. The merge of all fragments is the one user copper list on the ViewPort.
-   The registry layout below is frozen at PCP_VERSION 5: another program carries its own copy of this code. A
+   The registry layout below is frozen at PCP_VERSION 6: another program carries its own copy of this code. A
    registry of another version (version 1 had no h, no lo; version 2 no per-slot SPRES; version 3 no PCP_REST;
-   version 4 no src) is left alone: pcpOpen refuses it. */
+   version 4 no src; version 5 no priority class) is left alone: pcpOpen refuses it. */
 #ifndef PICCOPPER_H
 #define PICCOPPER_H
 
@@ -13,7 +13,7 @@
 #include <graphics/view.h>
 #endif
 
-#define PCP_VERSION 5
+#define PCP_VERSION 6
 #define PCP_SLOTS 4
 #define PCP_PORT "UCopShare"
 #define PCP_MARK 0x5543   /* MOVE to 0x1fe (no-op register) before the first entry: finds the list in the hardware one */
@@ -22,6 +22,12 @@
 #define PCP_SPRES 0x8000  /* in PcpSlot.spres: the client owns BPLCON3 SPRES (bits 7-6 of spres) on its lines */
 #define PCP_PICTURE "SuperType picture"   /* the picture follower's process name (pcpPicture) */
 #define PCP_MOVE 4        /* colour clocks one copper MOVE takes (8 low resolution pixels, 16 hires): a strip's width */
+#define PCP_LINEMOVES (0xe2 / PCP_MOVE)   /* a line's MOVE budget: over it, the merge drops PCP_CLS_BAND entries there */
+/* priority classes (PcpFrag.cls, PcpSlot.cls, pcpClass), version 6 (owner 2026-12-06, agreed with vtcon): on a
+   shared register the higher class wins, then the fewest lines */
+#define PCP_CLS_BAND 0      /* Patina bands, rainbows; any client that never calls pcpClass */
+#define PCP_CLS_CONSOLE 1   /* vtcon ANSI rows */
+#define PCP_CLS_PICTURE 2   /* Super Type's picture: wins inside its rectangle */
 /* the beam position in low resolution pixels of screen column x; diw = the display window's left edge (DIWSTRT
    bits 7-0, pcpRes), res 0 lores, 1 hires, 2 super hires. A CWAIT's h is this / 2 with bit 0 ignored, so the
    copper grid (where a run of MOVEs can start) is where this is a multiple of 4 (Happy Cursor's copgeo.h diwLeft) */
@@ -49,11 +55,11 @@
    The register goes back to the base (12-bit) at h 0 of the next line unless an entry covers it there. */
 struct PcpEnt { WORD line; UWORD h; UWORD reg; UWORD val; UWORD lo; };
 
-/* what merges see of a fragment; e sorted by line, then h, then reg, no key twice */
-struct PcpFrag { struct PcpEnt *e; LONG n; };
+/* what merges see of a fragment; e sorted by line, then h, then reg, no key twice; cls a PCP_CLS_ (0: band) */
+struct PcpFrag { struct PcpEnt *e; LONG n; UWORD cls; };
 
 /* a registry slot: owner NULL = free; e (MEMF_PUBLIC, cap entries) is the registry's copy of the fragment */
-struct PcpSlot { struct Task *owner; struct PcpEnt *e; LONG n, cap; UWORD spres; };
+struct PcpSlot { struct Task *owner; struct PcpEnt *e; LONG n, cap; UWORD spres, cls; };
 
 /* one copper instruction: op 0 CWAIT (a line, v h), 1 CMOVE (a register, v value) */
 struct PcpCop { UWORD op, a, v; };
@@ -66,8 +72,13 @@ WORD pcpGrab(const struct PcpSlot *s);
 /* 1 when e is sorted by (line, h, reg), no key twice, every reg a colour register, h <= 0xe2, lo 0 or PCP_LO | 12 bits
    or PCP_REST with h > 0 */
 WORD pcpValid(const struct PcpEnt *e, LONG n);
-/* merge nf fragments into out (room for max): per (line, h, reg) the fragment with the fewest lines wins (equal: the
-   lower index); a register an entry set and no entry sets at h 0 of the next line gets stock[(reg - 0x180) / 2]
+/* merge nf fragments into out (room for max): per (line, h, reg) the fragment of the highest class wins, then the
+   one with the fewest lines (equal: the lower index); an entry at h > 0 wins only against the fragment whose colour
+   the register holds there (its h 0 winner, or a later h > 0 winner), so a picture's pen run beats a console row's
+   line-wide colour and a band inside the picture's span loses; a PCP_REST is dropped while a higher fragment's h > 0
+   entry holds the register, else gives back the h 0 winner's colour (the class below, stock when none). A line whose entries
+   (4 MOVEs each on AGA) pass PCP_LINEMOVES loses its PCP_CLS_BAND entries when another class has entries there. A
+   register an entry set and no entry sets at h 0 of the next line gets stock[(reg - 0x180) / 2]
    there, with lo slo[...] (NULL: 0; the AGA low nibbles of a stock colour that is not a 12-bit one). aga 0: every lo
    becomes 0 (never written). A winning PCP_REST entry gets the register's h 0 colour on its line (never PCP_REST in
    out); a put-back run whose MOVEs would cover another fragment's later entries on that line moves to the h of
@@ -147,6 +158,8 @@ void pcpClose(WORD slot);
    0xc0 super hires sprite pixels). Written into every LOCT pair build emits there (AGA: entries with lo), the
    screen's back on the line after; poke never writes BPLCON3. Takes effect at the next pcpSet. */
 void pcpSpres(WORD slot, UWORD spres);
+/* the slot's priority class (PCP_CLS_, default PCP_CLS_BAND); takes effect at the next pcpSet, which merges anew */
+void pcpClass(WORD slot, UWORD cls);
 /* as pcpClose once the screen is closed: the ViewPort and the list (freed by CloseScreen) are not touched. Every
    other client on that screen must drop too; until then their pcpSet returns PCP_FAIL. */
 void pcpDrop(WORD slot);
