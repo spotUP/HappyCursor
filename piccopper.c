@@ -273,9 +273,10 @@ WORD pcpDiff(const struct PcpEnt *a, LONG an, const struct PcpEnt *b, LONG bn)
 }
 
 /* pcpWait and pcpIns on entry p (first: the table's entry 0), for the walks in pcpCount and build */
+#define WAITS(p, at) ((p)->line != (p)[-1].line || ((p)->h != (p)[-1].h && (p)->h != (at)))   /* p is not entry 0 */
 static WORD wait1(const struct PcpEnt *p, WORD first, UWORD *at)
 {
-    WORD w = first || p->line != p[-1].line || (p->h != p[-1].h && p->h != *at);
+    WORD w = first || WAITS(p, *at);
     if (w) *at = p->h;
     *at += PCP_MOVE * (1 + first + (p->lo ? 3 : 0));   /* entry 0 has PCP_MARK before it */
     return w;
@@ -318,13 +319,19 @@ WORD pcpRange(const struct PcpSlot *s, UWORD b, UWORD *bm, WORD *m0, WORD *m1)
     return 0;
 }
 
+/* ins1's count without building the instructions (A500, 11600 entries: 3.1 s through ins1) */
 LONG pcpCount(const struct PcpEnt *t, LONG tn)
 {
-    struct PcpCop c[7];
     const struct PcpEnt *p, *pe = t + tn;
     LONG n = 1;   /* the end */
     UWORD at = 0;
-    for (p = t; p < pe; p++) n += ins1(p, p == t, 0, 0, 1, 0, &at, c);
+    if (!tn) return n;
+    wait1(t, 1, &at);
+    n += t->lo ? 6 : 3;   /* WAIT, PCP_MARK, MOVE, the LOCT three */
+    for (p = t + 1; p < pe; p++) {
+        if (WAITS(p, at)) { at = p->h; n++; }
+        if (p->lo) { at += 4 * PCP_MOVE; n += 4; } else { at += PCP_MOVE; n++; }
+    }
     return n;
 }
 
@@ -341,18 +348,31 @@ WORD pcpJoin(UWORD version, const void *svp, const void *vp, const struct PcpSlo
    library's own on 1.3 through 3.x and AGA), then passes them with the inputs it gave: every later instruction is
    a copy of its template with each field moved by the same amount its input moved (the library stores the beam
    position and the register linearly, whatever base it adds). c[k].op 0 is a WAIT (a = line, v = h), 1 a MOVE
-   (a = register offset, v = value), as PcpCop. Returns n; the caller advances CopPtr and Count by it and must have
-   sized the list (UCopperListInit) for it. Replaces two library calls per instruction (CMove/CWait plus CBump). */
+   (a = register offset, v = value), as PcpCop. Entries p up to pe (never the table's entry 0; at as ins1 left it after
+   the entry before p) become ins1's instructions, written in place: one pass, no PcpCop buffer and no call per entry
+   (A500, 11600 entries: 5.1 s through ins1 and a copFill per entry). Returns n; the caller advances CopPtr and Count
+   by it and must have sized the list (UCopperListInit, pcpCount) for it. Replaces two library calls per instruction
+   (CMove/CWait plus CBump). Every field of a CopIns is written (OpCode and both words of the union), as *d = *mt. */
+#define MV(A, V) do { d->OpCode = mo; d->DESTADDR = (A); d->DESTDATA = (V); d++; n++; } while (0)
 static LONG copFill(struct CopIns *d, const struct CopIns *wt, WORD wv, WORD wh, const struct CopIns *mt, UWORD ma,
-                    const struct PcpCop *c, LONG n)
+                    const struct PcpEnt *p, const struct PcpEnt *pe, UWORD b, UWORD bm, WORD m0, WORD m1, UWORD at)
 {
-    WORD bv = wt->VWAITPOS - wv, bh = wt->HWAITPOS - wh, ba = mt->DESTADDR - (WORD)ma;
-    LONG k;
-    for (k = 0; k < n; k++, c++, d++)
-        if (c->op) { *d = *mt; d->DESTADDR = (WORD)c->a + ba; d->DESTDATA = (WORD)c->v; }
-        else { *d = *wt; d->VWAITPOS = (WORD)c->a + bv; d->HWAITPOS = (WORD)c->v + bh; }
+    WORD bv = wt->VWAITPOS - wv, bh = wt->HWAITPOS - wh, ba = mt->DESTADDR - (WORD)ma, wo = wt->OpCode, mo = mt->OpCode;
+    WORD r106 = 0x106 + ba, x;
+    LONG n = 0;   /* a count, not d - start: that is a divide by 6 */
+    for (; p < pe; p++) {
+        if (WAITS(p, at)) { at = p->h; d->OpCode = wo; d->VWAITPOS = p->line + bv; d->HWAITPOS = p->h + bh; d++; n++; }
+        at += p->lo ? 4 * PCP_MOVE : PCP_MOVE;
+        if (p->line > m1 && p[-1].line >= m0 && p[-1].line <= m1) { MV(r106, b); at += PCP_MOVE; }
+        MV(p->reg + ba, p->val);
+        if (p->lo) {
+            x = p->line >= m0 && p->line <= m1 ? bm : b;
+            MV(r106, x | 0x200); MV(p->reg + ba, p->lo & 0xfff); MV(r106, x);
+        }
+    }
     return n;
 }
+#undef MV
 #endif
 
 #ifndef PCP_HOST
@@ -415,13 +435,12 @@ static struct UCopList *build(struct UCopShare *s, const struct PcpEnt *t, LONG 
         struct CopList *cl = u->CopList;
         struct CopIns *w0 = cl->CopPtr;
         WORD wv, wh;
+        LONG n2;
         for (n = ins1(t, 1, b, bm, m0, m1, &at, c), k = 0; k < n; k++)
             if (c[k].op) CMOVE(u, *(UWORD *)(0xdff000 + c[k].a), c[k].v); else CWAIT(u, c[k].a, c[k].v);
         wv = c[0].a; wh = c[0].v;   /* c[1] is the PCP_MARK move at 0x1fe */
-        for (p = t + 1; p < pe; p++) {
-            n = ins1(p, 0, b, bm, m0, m1, &at, c);
-            cl->CopPtr += copFill(cl->CopPtr, w0, wv, wh, w0 + 1, 0x1fe, c, n); cl->Count += n;
-        }
+        n2 = copFill(cl->CopPtr, w0, wv, wh, w0 + 1, 0x1fe, t + 1, pe, b, bm, m0, m1, at);
+        cl->CopPtr += n2; cl->Count += n2;
     }
     CEND(u);
     return u;
