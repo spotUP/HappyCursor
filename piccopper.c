@@ -1,4 +1,3 @@
-/* copied unchanged from spotUP/SuperType piccopper.c at commit 9c25b1b: the one registry writer, edit it there and copy it again */
 /* piccopper.c -- fragments to one user copper list, shared through the "UCopShare" registry (plan 11.3, 11.8).
  *  - a client takes one of 4 slots (pcpOpen) and states its colour as entries (line, h, register, value, AGA low
  *    nibbles) (pcpSet);
@@ -90,6 +89,41 @@ static UWORD after(const struct PcpEnt **i, const struct PcpEnt **ie, WORD nf, W
     return t;
 }
 
+#define AT(k) (i[k] < ie[k] ? i[k] : (const struct PcpEnt *)0)
+#define KEY(k) (AT(k) && AT(k)->line == L && AT(k)->h == H)
+/* the helpers below keep pcpMerge under vbcc's 30 optimizer passes (warning 172, an error in vtcon's build) */
+static void nextKey(const struct PcpEnt **i, const struct PcpEnt **ie, WORD nf, WORD *pl, UWORD *ph)
+{
+    WORD k, L = 0x7fff;
+    UWORD H = 0xffff;
+    for (k = 0; k < nf; k++)
+        if (AT(k) && (AT(k)->line < L || (AT(k)->line == L && AT(k)->h < H))) { L = AT(k)->line; H = AT(k)->h; }
+    *pl = L; *ph = H;
+}
+
+/* the lowest register at (L, H), 0xffff when none */
+static UWORD lowReg(const struct PcpEnt **i, const struct PcpEnt **ie, WORD nf, WORD L, UWORD H)
+{
+    UWORD r = 0xffff;
+    WORD k;
+    for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg < r) r = AT(k)->reg;
+    return r;
+}
+
+/* of the fragments holding register r at (L, H), the one with the fewest lines (the first on a tie) */
+static WORD winner(const struct PcpEnt **i, const struct PcpEnt **ie, const WORD *nl, WORD nf, WORD L, UWORD H, UWORD r)
+{
+    WORD k, w = -1;
+    for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg == r && (w < 0 || nl[k] < nl[w])) w = k;
+    return w;
+}
+
+static void skipReg(const struct PcpEnt **i, const struct PcpEnt **ie, WORD nf, WORD L, UWORD H, UWORD r)
+{
+    WORD k;
+    for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg == r) i[k]++;
+}
+
 LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD *slo, WORD aga, struct PcpEnt *out,
               LONG max, const struct PcpEnt **src)
 {
@@ -105,12 +139,8 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
     const struct PcpEnt *a, *zs[32], *ds[32];   /* the entries zv and dv came from (NULL: the base) */
     if (nf > PCP_SLOTS) return -1;
     for (k = 0; k < nf; k++) { i[k] = f[k].e; ie[k] = f[k].e + f[k].n; nl[k] = lines(&f[k]); }
-#define AT(k) (i[k] < ie[k] ? i[k] : (const struct PcpEnt *)0)
-#define KEY(k) (AT(k) && AT(k)->line == L && AT(k)->h == H)
     for (;;) {
-        L = 0x7fff; H = 0xffff;
-        for (k = 0; k < nf; k++)
-            if (AT(k) && (AT(k)->line < L || (AT(k)->line == L && AT(k)->h < H))) { L = AT(k)->line; H = AT(k)->h; }
+        nextKey(i, ie, nf, &L, &H);
         if (d && (L != cl || H > dh)) {   /* the moved put-backs, after the other fragment's entries at dh */
             for (k = 0; k < 32; k++) if (d >> k & 1) PUT(cl, dh, 0x180 + 2 * k, dv[k], dl[k], ds[k]);
             d = 0; dh = 0;
@@ -123,10 +153,9 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
         if (due && H) { BASE(L, due); due = 0; }   /* nothing at h 0 on this line: the base comes first */
         g = 0; t = 0;
         for (;;) {   /* the registers at (L, H), lowest first; per register the fragment with the fewest lines */
-            r = 0xffff; w = -1;
-            for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg < r) r = AT(k)->reg;
+            r = lowReg(i, ie, nf, L, H);
             if (r == 0xffff) break;
-            for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg == r && (w < 0 || nl[k] < nl[w])) w = k;
+            w = winner(i, ie, nl, nf, L, H, r);
             a = AT(w); k = (r - 0x180) >> 1;
             if (a->lo == PCP_REST) {   /* h > 0 (pcpValid): the colour h 0 of this line gave the register */
                 v = z >> k & 1 ? zv[k] : stock[k];
@@ -139,16 +168,16 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
                 if (!H) { z |= 1UL << k; zv[k] = a->val; zl[k] = aga ? a->lo : 0; zn[k] = nl[w]; zs[k] = a; }
             }
             g |= 1UL << k;
-            for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg == r) i[k]++;
+            skipReg(i, ie, nf, L, H, r);
         }
         if (due) { BASE(L, due & ~g); due = 0; }   /* H == 0: what the last line set and h 0 here does not */
         m |= g;
     }
     if (m) BASE(cl + 1, m);
-#undef KEY
-#undef AT
     return o;
 }
+#undef KEY
+#undef AT
 
 void pcpFill(struct PcpEnt *t, const struct PcpEnt *const *src, LONG tn, const UWORD *stock, const UWORD *slo, WORD aga)
 {

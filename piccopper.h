@@ -1,4 +1,3 @@
-/* copied unchanged from spotUP/SuperType piccopper.h at commit 9c25b1b: the one registry writer, edit it there and copy it again */
 /* piccopper.h -- the one writer of a ViewPort's UCopIns, shared through the "UCopShare" registry (plan 11.3, 11.8).
    Each program that wants copper colour (Super Type's picture follower and rainbow, later Happy Cursor) owns one
    fragment: a list of scanline entries. The merge of all fragments is the one user copper list on the ViewPort.
@@ -7,6 +6,12 @@
    version 4 no src) is left alone: pcpOpen refuses it. */
 #ifndef PICCOPPER_H
 #define PICCOPPER_H
+
+#ifndef PCP_HOST
+#include <exec/exec.h>
+#include <exec/semaphores.h>
+#include <graphics/view.h>
+#endif
 
 #define PCP_VERSION 5
 #define PCP_SLOTS 4
