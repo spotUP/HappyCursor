@@ -46,7 +46,8 @@ WORD pcpGrab(const struct PcpSlot *s)
 
 /* pointer walks here and below, not LONG indices: on the 68000 every e[i] of the 10-byte entry is a 32-bit multiply
    (three mulu.w); A500, 11600 entries: build 14.3 s with indices */
-WORD pcpValid(const struct PcpEnt *e, LONG n)
+/* d not NULL: also copy each entry to d (pcpSet's first fill of a fresh buffer: one pass, no CopyMem, A500 W192) */
+static WORD vcopy(const struct PcpEnt *e, LONG n, struct PcpEnt *d)
 {
     const struct PcpEnt *p, *pe;
     WORD l, pl = 0;   /* the entry before in registers, not p[-1] reloads (A500 W189); 0, 0, 0 passes entry 0, not line < 0 */
@@ -55,12 +56,16 @@ WORD pcpValid(const struct PcpEnt *e, LONG n)
     for (p = e, pe = e + n; p < pe; p++) {
         l = p->line; h = p->h; r = p->reg; lo = p->lo;
         if (l < pl || (l == pl && (h < ph || (h == ph && r <= pr)))) return 0;
-        if ((UWORD)(r - 0x180) > 0x3e || (r & 1) || h > 0xe2) return 0;
-        if (lo == PCP_REST ? !h : lo && (lo & 0xf000) != PCP_LO) return 0;
+        if (((UWORD)(r - 0x180) & 0xffc1) || h > 0xe2) return 0;   /* an even colour register 0x180..0x1be in one test */
+        if (lo == PCP_REST) { if (!h) return 0; }   /* branches, not a ?: value: vbcc kept pe on the stack for it */
+        else if (lo && (lo & 0xf000) != PCP_LO) return 0;
         pl = l; ph = h; pr = r;
+        if (d) { d->line = l; d->h = h; d->reg = r; d->val = p->val; d->lo = lo; d++; }
     }
     return 1;
 }
+
+WORD pcpValid(const struct PcpEnt *e, LONG n) { return vcopy(e, n, 0); }
 
 static WORD lines(const struct PcpFrag *f)
 {
@@ -145,6 +150,28 @@ static void skipReg(const struct PcpEnt **i, const struct PcpEnt **ie, WORD nf, 
     for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg == r) i[k]++;
 }
 
+/* one()'s common entries: from a, the run on a's line at h > 0 and not PCP_REST, one output entry each. A function
+   of its own so vbcc keeps the walk in registers (A500 W192, 10672 picture entries: one() 1.12 s with every entry
+   through one()'s general path). Returns the entries done, -1 when out is full */
+static LONG run(const struct PcpEnt *a, const struct PcpEnt *ae, struct PcpEnt *q, const struct PcpEnt *qe,
+                const struct PcpEnt **sp, UWORD lm, ULONG *pm)
+{
+    ULONG m = *pm;
+    LONG n = 0;
+    WORD cl = a->line;
+    UWORD r;
+    do {
+        if (q >= qe) return -1;
+        r = a->reg;
+        q->line = cl; q->h = a->h; q->reg = r; q->val = a->val; q->lo = a->lo & lm; q++; n++;
+        if (sp) *sp++ = a;
+        m |= 1UL << ((r - 0x180) >> 1);
+        a++;
+    } while (a < ae && a->line == cl && a->h && a->lo != PCP_REST);
+    *pm = m;
+    return n;
+}
+
 /* pcpMerge of one fragment: every key is its own, so no rank, budget, holder or after() to resolve; one pass over
    the entries (A500, 11600 picture entries: 19.4 s through the general loop's helpers). Same output (pcptest) */
 static LONG one(const struct PcpFrag *f, const UWORD *stock, const UWORD *slo, WORD aga, struct PcpEnt *out, LONG max,
@@ -156,26 +183,34 @@ static LONG one(const struct PcpFrag *f, const UWORD *stock, const UWORD *slo, W
     WORD k, cl = -1;
     ULONG m = 0, due = 0, z = 0, bit;   /* m: what line cl set; due: what the line before set (base here); z: set at h 0 */
     UWORD zv[32], zl[32], lm = aga ? 0xffff : 0;
-    for (a = f->e; a < ae; a++) {
+    for (a = f->e; a < ae; ) {
         if (a->line != cl) {
             if (due) BASE(cl, due & ~z);   /* line cl had h 0 entries only */
             if (m && cl + 1 < a->line) { BASE(cl + 1, m); m = 0; }
             due = m; m = 0; z = 0; cl = a->line;
         }
         if (due && a->h) { BASE(cl, due & ~z); due = 0; }
+        if (a->h && a->lo != PCP_REST) {   /* the common entry: a strip colour inside the line */
+            LONG n = run(a, ae, q, qe, src ? src + o : 0, lm, &m);
+            if (n < 0) return -1;
+            a += n; q += n; o += n;
+            continue;
+        }
         k = (a->reg - 0x180) >> 1; bit = 1UL << k;
         if (a->lo == PCP_REST) {
             if (!(z & bit)) {   /* back at the base: no base due on the next line */
                 PUT(cl, a->h, a->reg, stock[k], aga && slo ? slo[k] : 0, 0);
                 m &= ~bit;
+                a++;
                 continue;
             }
             PUT(cl, a->h, a->reg, zv[k], zl[k], zs[k]);
-        } else {
-            PUT(cl, a->h, a->reg, a->val, a->lo & lm, a);
-            if (!a->h) { z |= bit; zv[k] = a->val; zl[k] = a->lo & lm; zs[k] = a; }
+        } else {   /* h 0 */
+            PUT(cl, 0, a->reg, a->val, a->lo & lm, a);
+            z |= bit; zv[k] = a->val; zl[k] = a->lo & lm; zs[k] = a;
         }
         m |= bit;
+        a++;
     }
     if (due) BASE(cl, due & ~z);
     if (m) BASE(cl + 1, m);
@@ -633,16 +668,19 @@ WORD pcpSet(WORD k, const struct PcpEnt *e, LONG n)
     struct PcpSlot *sl;
     struct PcpEnt *ne;
     WORD d, fast;
-    if (!s || k < 0 || k >= PCP_SLOTS || !s->slot[k].owner || !pcpValid(e, n)) return PCP_FAIL;
+    if (!s || k < 0 || k >= PCP_SLOTS || !s->slot[k].owner || n < 0) return PCP_FAIL;
     ObtainSemaphore(&s->sem);
     sl = &s->slot[k];
-    fast = s->src && n == sl->n && pcpSame(sl->e, e, n);   /* only colours change: the merge would keep every place */
-    if (n > sl->cap) {
+    if (n > sl->cap) {   /* a fresh buffer: check and copy in one pass; a bad list frees it and leaves the slot as it was */
         if (!(ne = AllocMem(n * sizeof(*ne), MEMF_PUBLIC))) { ReleaseSemaphore(&s->sem); return PCP_NOMEM; }
+        if (!vcopy(e, n, ne)) { FreeMem(ne, n * sizeof(*ne)); ReleaseSemaphore(&s->sem); return PCP_FAIL; }
         if (sl->e) FreeMem(sl->e, sl->cap * sizeof(*ne));
-        sl->e = ne; sl->cap = n;
+        sl->e = ne; sl->cap = n; fast = 0;   /* n > cap >= old n: never the same places */
+    } else {
+        if (!pcpValid(e, n)) { ReleaseSemaphore(&s->sem); return PCP_FAIL; }
+        fast = s->src && n == sl->n && pcpSame(sl->e, e, n);   /* only colours change: the merge would keep every place */
+        if (n) CopyMem((APTR)e, sl->e, n * sizeof(*e));
     }
-    if (n) CopyMem((APTR)e, sl->e, n * sizeof(*e));
     sl->n = n;
     d = commit(s, fast);
     ReleaseSemaphore(&s->sem);
