@@ -105,6 +105,13 @@ WORD pcpIns(const struct PcpEnt *t, LONG i, UWORD b, UWORD bm, WORD m0, WORD m1,
 WORD pcpRange(const struct PcpSlot *s, UWORD b, UWORD *bm, WORD *m0, WORD *m1);
 /* the copper instructions build makes from t with no SPRES client (WAITs, PCP_MARK, MOVEs, LOCT pairs, the end) */
 LONG pcpCount(const struct PcpEnt *t, LONG tn);
+/* pcpSet's colour-only check: 1 when e has a's (line, h, reg, PCP_REST) at every index and every other lo is 0 or
+   PCP_LO | 12 bits (then pcpSame(a, e, n) and pcpValid(e, n), a being valid); 0 otherwise (check with pcpValid) */
+WORD pcpKeep(const struct PcpEnt *a, const struct PcpEnt *e, LONG n);
+/* commit's fast path in one walk: t gets a's keys and pcpFill's values (tn entries, src as pcpFill); returns
+   pcpDiff(a, tn, t, tn) */
+WORD pcpRefill(const struct PcpEnt *a, struct PcpEnt *t, const struct PcpEnt *const *src, LONG tn, const UWORD *stock,
+               const UWORD *slo, WORD aga);
 /* old table to new: PCP_SAME (no store), PCP_LIGHT (same keys, values to poke), PCP_HEAVY (new list) */
 WORD pcpDiff(const struct PcpEnt *a, LONG an, const struct PcpEnt *b, LONG bn);
 /* commit's test of the ViewPort's UCopIns before a store: 1 when it is the registry's list or NULL (another

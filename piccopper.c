@@ -293,6 +293,40 @@ void pcpFill(struct PcpEnt *t, const struct PcpEnt *const *src, LONG tn, const U
     }
 }
 
+/* pcpSet's colour-only pass (W210): 1 when e has a's line, h, reg and PCP_REST at every index (pcpSame) and every
+   other lo is 0 or PCP_LO | 12 bits: then pcpValid(e) holds too, a's keys being valid. 0: neither said, the caller
+   checks e with pcpValid. One walk instead of pcpValid's and pcpSame's (A1200 CARRIERS band, ~950 entries a frame) */
+WORD pcpKeep(const struct PcpEnt *a, const struct PcpEnt *e, LONG n)
+{
+    UWORD lo;
+    for (; n > 0; n--, a++, e++) {
+        if (a->line != e->line || a->h != e->h || a->reg != e->reg) return 0;
+        lo = e->lo;
+        if (a->lo == PCP_REST) { if (lo != PCP_REST) return 0; }
+        else if (lo == PCP_REST || (lo && (lo & 0xf000) != PCP_LO)) return 0;
+    }
+    return 1;
+}
+
+/* the fast path's table in one walk (W210): t gets a's keys and pcpFill's values, and the result is
+   pcpDiff(a, tn, t, tn), as CopyMem + pcpFill + pcpDiff gave */
+WORD pcpRefill(const struct PcpEnt *a, struct PcpEnt *t, const struct PcpEnt *const *src, LONG tn, const UWORD *stock,
+               const UWORD *slo, WORD aga)
+{
+    const struct PcpEnt *p;
+    UWORD v, lo;
+    WORD k, d = PCP_SAME;
+    for (; tn > 0; tn--, a++, t++, src++) {
+        k = (a->reg - 0x180) >> 1;
+        if ((p = *src) != 0) { v = p->val; lo = aga ? p->lo : 0; }
+        else { v = stock[k]; lo = aga && slo ? slo[k] : 0; }
+        t->line = a->line; t->h = a->h; t->reg = a->reg; t->val = v; t->lo = lo;
+        if (lo != a->lo) { if (!lo || !a->lo) d = PCP_HEAVY; else if (d == PCP_SAME) d = PCP_LIGHT; }   /* equal: the usual case, two tests */
+        else if (v != a->val && d == PCP_SAME) d = PCP_LIGHT;
+    }
+    return d;
+}
+
 WORD pcpSame(const struct PcpEnt *a, const struct PcpEnt *b, LONG n)
 {
     for (; n > 0; n--, a++, b++)
@@ -511,21 +545,22 @@ static WORD poke(struct UCopShare *s, const struct PcpEnt *t, LONG tn)
     UWORD *hw[2];
     WORD hn[2], l, p, ok, lace = (s->vp->Modes & LACE) != 0;
     UWORD v;
-    LONG i, cn;
+    LONG cn;
+    const struct PcpEnt *q, *qe = t + tn;   /* a pointer walk: t[i] is a 32-bit multiply per use on the 68000 */
     if (!s->list || !av) return 0;
     Forbid();
     hw[0] = mark(av->LOFCprList, &hn[0]);
     hw[1] = lace ? mark(av->SHFCprList, &hn[1]) : NULL;
     ok = s->vp->UCopIns == s->list && hw[0] && (!lace || hw[1]);
     cl = s->list->FirstCopList; ci = cl->CopIns; cn = cl->Count;
-    for (i = 0; ok && i < tn; i++) for (p = 0; ok && p < (t[i].lo ? 2 : 1); p++) {   /* p 1: the LOCT half */
-        v = p ? t[i].lo & 0xfff : t[i].val;
+    for (q = t; ok && q < qe; q++) for (p = 0; ok && p < (q->lo ? 2 : 1); p++) {   /* p 1: the LOCT half */
+        v = p ? q->lo & 0xfff : q->val;
         while (cn > 0 && ((ci->OpCode & 3) != COPPER_MOVE || (ci->DESTADDR & 0x1fe) == 0x1fe
                           || (ci->DESTADDR & 0x1fe) == 0x106)) { ci++; cn--; }
-        if (cn <= 0 || (ci->DESTADDR & 0x1fe) != t[i].reg) { ok = 0; break; }
+        if (cn <= 0 || (ci->DESTADDR & 0x1fe) != q->reg) { ok = 0; break; }
         ci->DESTDATA = v; ci++; cn--;
         for (l = 0; l < 2; l++) if (hw[l]) {
-            while (hn[l] > 0 && ((hw[l][0] & 1) || (hw[l][0] & 0x1fe) != t[i].reg)) { hw[l] += 2; hn[l]--; }
+            while (hn[l] > 0 && ((hw[l][0] & 1) || (hw[l][0] & 0x1fe) != q->reg)) { hw[l] += 2; hn[l]--; }
             if (hn[l] <= 0) { ok = 0; break; }
             hw[l][1] = v; hw[l] += 2; hn[l]--;
         }
@@ -540,6 +575,38 @@ static void dropSrc(struct UCopShare *s)
     s->src = NULL;
 }
 
+/* the base colours of registers 0..31 (stock, slo as pcpMerge takes them), read with GetRGB32/GetRGB4 only when
+   the ColorMap's tables differ from the last read (W210: 32 GetRGB32 calls a frame cost the A1200 CARRIERS band).
+   shortcut: a static cache, against this file's no-statics rule; safe as every caller holds the registry's s->sem
+   (one registry, so both clients in this seglist share it) and the cache is keyed by the ColorMap and compared word
+   by word with its ColorTable (and LowColorBits on a V39 ColorMap), the words GetRGB32/GetRGB4 read; an RTG patch
+   that keeps colours outside the ColorMap would need the read every call */
+static struct ColorMap *bCm;
+static UWORD bN, bType, bTab[64], bStock[32], bSlo[32];
+static void base(struct ColorMap *cm, UWORD *stock, UWORD *slo)
+{
+    const UWORD *ct = cm->ColorTable, *lc = cm->Type >= COLORMAP_TYPE_V39 ? cm->LowColorBits : NULL;
+    UWORD n = cm->Count < 32 ? cm->Count : 32, *w;
+    ULONG c, g[3];
+    WORD k, j, same = cm == bCm && n == bN && cm->Type == bType;
+    for (k = 0, w = bTab; k < n; k++, w++) { if (*w != ct[k]) { same = 0; *w = ct[k]; } }
+    if (lc) for (k = 0, w = bTab + 32; k < n; k++, w++) { if (*w != lc[k]) { same = 0; *w = lc[k]; } }
+    if (!same) {
+        bCm = cm; bN = n; bType = cm->Type;
+        for (k = 0; k < 32; k++) {   /* the base: 24-bit on V39 (an AGA pen's low nibbles come back too), else 12-bit */
+            bSlo[k] = 0;
+            if (GfxBase->LibNode.lib_Version < 39) { c = GetRGB4(cm, k); bStock[k] = c > 0xfff ? 0 : (UWORD)c; continue; }
+            g[0] = g[1] = g[2] = 0;
+            if (k < cm->Count) GetRGB32(cm, k, 1, g);
+            for (bStock[k] = 0, c = 0, j = 0; j < 3; j++) {
+                bStock[k] = bStock[k] << 4 | g[j] >> 28; c = c << 4 | (g[j] >> 24 & 0xf);
+            }
+            if (c != bStock[k]) bSlo[k] = PCP_LO | (UWORD)c;   /* not a 12-bit colour: a LOCT pair puts it back */
+        }
+    }
+    for (k = 0; k < 32; k++) { stock[k] = bStock[k]; slo[k] = bSlo[k]; }
+}
+
 /* merge every slot, compare, then nothing, a poke, or a new list and one RethinkDisplay. Holds s->sem.
    fast: every slot's entries sit where the last merge saw them (pcpSet checked), so the table keeps its keys and
    pcpFill takes the values from s->src: no merge (a 68000 merges a strip picture in seconds per call) */
@@ -551,35 +618,24 @@ static WORD commit(struct UCopShare *s, WORD fast)
     struct PcpEnt *t = NULL;
     struct UCopList *u = NULL, *was;
     LONG tn, max = 0;
-    ULONG c, g[3];
-    WORD k, nf = 0, d, aga, m0, m1, j;
+    WORD k, nf = 0, d, aga, m0, m1;
     if (!fast) dropSrc(s);   /* the slots moved: the sources point at old places until the merge sets them anew */
     if (!s->vp) return PCP_FAIL;   /* dropped: the screen is gone */
     if (!pcpOurs(s->vp->UCopIns, s->list)) return PCP_YIELD;   /* before the merge: a retry every look stays cheap */
     for (k = 0; k < PCP_SLOTS; k++)
         if (s->slot[k].owner && s->slot[k].n) { f[nf].e = s->slot[k].e; f[nf].n = s->slot[k].n; f[nf].cls = s->slot[k].cls; max += 2 * f[nf].n; nf++; }
-    for (k = 0; k < 32; k++) {   /* the base: 24-bit on V39 (an AGA pen's low nibbles come back too), else 12-bit */
-        slo[k] = 0;
-        if (GfxBase->LibNode.lib_Version < 39) { c = GetRGB4(s->vp->ColorMap, k); stock[k] = c > 0xfff ? 0 : (UWORD)c; continue; }
-        g[0] = g[1] = g[2] = 0;
-        if (k < s->vp->ColorMap->Count) GetRGB32(s->vp->ColorMap, k, 1, g);
-        for (stock[k] = 0, c = 0, j = 0; j < 3; j++) {
-            stock[k] = stock[k] << 4 | g[j] >> 28; c = c << 4 | (g[j] >> 24 & 0xf);
-        }
-        if (c != stock[k]) slo[k] = PCP_LO | (UWORD)c;   /* not a 12-bit colour: a LOCT pair puts it back */
-    }
+    base(s->vp->ColorMap, stock, slo);
     aga = GfxBase->LibNode.lib_Version >= 39 && (GfxBase->ChipRevBits0 & GFXF_AA_ALICE);
     if (fast) {
         max = s->tcap; tn = s->tn;
         if (!(t = AllocMem(max * sizeof(*t), MEMF_PUBLIC))) return PCP_NOMEM;
-        CopyMem(s->tab, t, tn * sizeof(*t));
-        pcpFill(t, s->src, tn, stock, slo, aga);
+        d = pcpRefill(s->tab, t, s->src, tn, stock, slo, aga);   /* CopyMem + pcpFill + pcpDiff in one walk */
     } else {
         if (max && !(t = AllocMem(max * sizeof(*t), MEMF_PUBLIC))) return PCP_NOMEM;
         if (max && !(src = AllocMem(max * sizeof(*src), MEMF_PUBLIC))) { FreeMem(t, max * sizeof(*t)); return PCP_NOMEM; }
         tn = pcpMerge(f, nf, stock, slo, aga, t, max, src);   /* 2 * entries is always room */
+        d = pcpDiff(s->tab, s->tn, t, tn);
     }
-    d = pcpDiff(s->tab, s->tn, t, tn);
     if (d != PCP_HEAVY && tn) {   /* a SPRES client came, went or moved: the LOCT pairs change, poke leaves them */
         pcpRange(s->slot, 0, &bm, &m0, &m1);
         if (m0 != s->m0 || m1 != s->m1 || bm != s->bm) d = PCP_HEAVY;
@@ -677,8 +733,9 @@ WORD pcpSet(WORD k, const struct PcpEnt *e, LONG n)
         if (sl->e) FreeMem(sl->e, sl->cap * sizeof(*ne));
         sl->e = ne; sl->cap = n; fast = 0;   /* n > cap >= old n: never the same places */
     } else {
-        if (!pcpValid(e, n)) { ReleaseSemaphore(&s->sem); return PCP_FAIL; }
-        fast = s->src && n == sl->n && pcpSame(sl->e, e, n);   /* only colours change: the merge would keep every place */
+        /* only colours change: the merge would keep every place. pcpKeep 1 is pcpValid and pcpSame in one walk */
+        fast = s->src && n == sl->n && (!n || e) && pcpKeep(sl->e, e, n);
+        if (!fast && !pcpValid(e, n)) { ReleaseSemaphore(&s->sem); return PCP_FAIL; }
         if (n) CopyMem((APTR)e, sl->e, n * sizeof(*e));
     }
     sl->n = n;
