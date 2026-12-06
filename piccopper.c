@@ -1,9 +1,10 @@
-/* copied unchanged from spotUP/SuperType piccopper.c at commit c5ed924: the one registry writer, edit it there and copy it again */
+/* copied unchanged from spotUP/SuperType piccopper.c at commit d878f79: the one registry writer, edit it there and copy it again */
 /* piccopper.c -- fragments to one user copper list, shared through the "UCopShare" registry (plan 11.3, 11.8).
  *  - a client takes one of 4 slots (pcpOpen) and states its colour as entries (line, h, register, value, AGA low
  *    nibbles) (pcpSet);
  *  - every change merges all fragments: per line, h and register the fragment with the fewest lines wins (a cursor
- *    beats a picture); a register goes back to the base on the line after the last entry that set it, so a
+ *    beats a picture); an entry at h > 0 is dropped when a fragment with fewer lines set that register at h 0 of the
+ *    line (an own-pen cursor's line-wide colour beats the picture's pen run at the window's column); a register goes back to the base on the line after the last entry that set it, so a
  *    fragment that leaves never leaves its colour behind;
  *  - the merged table is compared with the installed one: same = nothing stored; same keys = the values are
  *    written in place into the user CopIns and the hardware lists after PCP_MARK (as rbCopper's poke, so a
@@ -99,6 +100,7 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
     WORD nl[PCP_SLOTS], k, w, L, cl = -1;
     ULONG m = 0, due = 0, g, z = 0, d = 0;   /* z: the registers an entry set at h 0 of line cl, colour in zv/zl */
     UWORD H, r, zv[32], zl[32], v, lo, t = 0, dh = 0, dv[32], dl[32];   /* d: put-backs moved to h dh of line cl */
+    WORD zn[32];   /* the lines of the fragment that won register k at h 0 of line cl */
     const struct PcpEnt *a;
     if (nf > PCP_SLOTS) return -1;
     for (k = 0; k < nf; k++) { i[k] = f[k].e; ie[k] = f[k].e + f[k].n; nl[k] = lines(&f[k]); }
@@ -131,9 +133,9 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
                 if (!t) t = after(i, ie, nf, w, aga);
                 if (t > H) { d |= 1UL << k; dv[k] = v; dl[k] = lo; if (t > dh) dh = t; }
                 else PUT(L, H, r, v, lo);
-            } else {
+            } else if (!H || !(z >> k & 1) || zn[k] >= nl[w]) {   /* a fewer-lines fragment's h 0 colour wins the line */
                 PUT(L, H, r, a->val, aga ? a->lo : 0);
-                if (!H) { z |= 1UL << k; zv[k] = a->val; zl[k] = aga ? a->lo : 0; }
+                if (!H) { z |= 1UL << k; zv[k] = a->val; zl[k] = aga ? a->lo : 0; zn[k] = nl[w]; }
             }
             g |= 1UL << k;
             for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg == r) i[k]++;
