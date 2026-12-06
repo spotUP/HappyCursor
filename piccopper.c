@@ -1,4 +1,4 @@
-/* copied unchanged from spotUP/SuperType piccopper.c at commit 09055a4: the one registry writer, edit it there and copy it again */
+/* copied unchanged from spotUP/SuperType piccopper.c at commit 9c25b1b: the one registry writer, edit it there and copy it again */
 /* piccopper.c -- fragments to one user copper list, shared through the "UCopShare" registry (plan 11.3, 11.8).
  *  - a client takes one of 4 slots (pcpOpen) and states its colour as entries (line, h, register, value, AGA low
  *    nibbles) (pcpSet);
@@ -451,6 +451,22 @@ WORD pcpLost(void)
     r = s->vp && s->list && s->vp->UCopIns != s->list;
     ReleaseSemaphore(&s->sem);
     return r;
+}
+
+WORD pcpPicture(struct ViewPort *vp)
+{
+    struct UCopShare *s;
+    const char *a, *b;
+    WORD k, on = 0;
+    Forbid();   /* slots change owner under Forbid; a task's name stays while it owns a slot */
+    if ((s = (struct UCopShare *)FindPort(PCP_PORT)) && s->version == PCP_VERSION && s->vp == vp)
+        for (k = 0; k < PCP_SLOTS && !on; k++)
+            if (s->slot[k].owner && s->slot[k].n && (a = s->slot[k].owner->tc_Node.ln_Name)) {
+                for (b = PCP_PICTURE; *a && *a == *b; a++, b++) ;
+                on = *a == *b;
+            }
+    Permit();
+    return on;
 }
 
 WORD pcpSet(WORD k, const struct PcpEnt *e, LONG n)
