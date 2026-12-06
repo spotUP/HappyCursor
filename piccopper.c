@@ -1,9 +1,10 @@
-/* copied unchanged from spotUP/SuperType piccopper.c at commit c5ed924: the one registry writer, edit it there and copy it again */
+/* copied unchanged from spotUP/SuperType piccopper.c at commit 09055a4: the one registry writer, edit it there and copy it again */
 /* piccopper.c -- fragments to one user copper list, shared through the "UCopShare" registry (plan 11.3, 11.8).
  *  - a client takes one of 4 slots (pcpOpen) and states its colour as entries (line, h, register, value, AGA low
  *    nibbles) (pcpSet);
  *  - every change merges all fragments: per line, h and register the fragment with the fewest lines wins (a cursor
- *    beats a picture); a register goes back to the base on the line after the last entry that set it, so a
+ *    beats a picture); an entry at h > 0 is dropped when a fragment with fewer lines set that register at h 0 of the
+ *    line (an own-pen cursor's line-wide colour beats the picture's pen run at the window's column); a register goes back to the base on the line after the last entry that set it, so a
  *    fragment that leaves never leaves its colour behind;
  *  - the merged table is compared with the installed one: same = nothing stored; same keys = the values are
  *    written in place into the user CopIns and the hardware lists after PCP_MARK (as rbCopper's poke, so a
@@ -64,12 +65,13 @@ static WORD lines(const struct PcpFrag *f)
     return n;
 }
 
-#define PUT(L, H, R, V, O) do { if (q >= qe) return -1; q->line = (L); q->h = (H); q->reg = (R); \
-    q->val = (V); q->lo = (O); q++; o++; } while (0)
+/* S: the fragment entry the value came from (NULL: the base), for pcpFill */
+#define PUT(L, H, R, V, O, S) do { if (q >= qe) return -1; q->line = (L); q->h = (H); q->reg = (R); \
+    q->val = (V); q->lo = (O); if (src) src[o] = (S); q++; o++; } while (0)
 
 /* the base at h 0 of line L for every register in mask m: the stock colour (an entry there would have won it) */
 #define BASE(L, m) do { WORD b_; for (b_ = 0; b_ < 32; b_++) if ((m) >> b_ & 1) \
-    PUT(L, 0, 0x180 + 2 * b_, stock[b_], aga && slo ? slo[b_] : 0); } while (0)
+    PUT(L, 0, 0x180 + 2 * b_, stock[b_], aga && slo ? slo[b_] : 0, 0); } while (0)
 
 /* where fragment w's put-back run at its (line, h) goes: past every other fragment's entry on that line that the
    run's MOVEs would still be busy over (its WAIT would pass late and the band it draws get no width), else h.
@@ -89,7 +91,7 @@ static UWORD after(const struct PcpEnt **i, const struct PcpEnt **ie, WORD nf, W
 }
 
 LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD *slo, WORD aga, struct PcpEnt *out,
-              LONG max)
+              LONG max, const struct PcpEnt **src)
 {
     /* pointers, not LONG indices: on the 68000 every e[i] / out[o] is a 32-bit multiply call, and AT() runs about
        20 times per entry (A500: 528 entries 0.68 s with indices, 0.36 s with pointers) */
@@ -99,7 +101,8 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
     WORD nl[PCP_SLOTS], k, w, L, cl = -1;
     ULONG m = 0, due = 0, g, z = 0, d = 0;   /* z: the registers an entry set at h 0 of line cl, colour in zv/zl */
     UWORD H, r, zv[32], zl[32], v, lo, t = 0, dh = 0, dv[32], dl[32];   /* d: put-backs moved to h dh of line cl */
-    const struct PcpEnt *a;
+    WORD zn[32];   /* the lines of the fragment that won register k at h 0 of line cl */
+    const struct PcpEnt *a, *zs[32], *ds[32];   /* the entries zv and dv came from (NULL: the base) */
     if (nf > PCP_SLOTS) return -1;
     for (k = 0; k < nf; k++) { i[k] = f[k].e; ie[k] = f[k].e + f[k].n; nl[k] = lines(&f[k]); }
 #define AT(k) (i[k] < ie[k] ? i[k] : (const struct PcpEnt *)0)
@@ -109,7 +112,7 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
         for (k = 0; k < nf; k++)
             if (AT(k) && (AT(k)->line < L || (AT(k)->line == L && AT(k)->h < H))) { L = AT(k)->line; H = AT(k)->h; }
         if (d && (L != cl || H > dh)) {   /* the moved put-backs, after the other fragment's entries at dh */
-            for (k = 0; k < 32; k++) if (d >> k & 1) PUT(cl, dh, 0x180 + 2 * k, dv[k], dl[k]);
+            for (k = 0; k < 32; k++) if (d >> k & 1) PUT(cl, dh, 0x180 + 2 * k, dv[k], dl[k], ds[k]);
             d = 0; dh = 0;
         }
         if (L == 0x7fff) break;
@@ -129,11 +132,11 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
                 v = z >> k & 1 ? zv[k] : stock[k];
                 lo = z >> k & 1 ? zl[k] : aga && slo ? slo[k] : 0;
                 if (!t) t = after(i, ie, nf, w, aga);
-                if (t > H) { d |= 1UL << k; dv[k] = v; dl[k] = lo; if (t > dh) dh = t; }
-                else PUT(L, H, r, v, lo);
-            } else {
-                PUT(L, H, r, a->val, aga ? a->lo : 0);
-                if (!H) { z |= 1UL << k; zv[k] = a->val; zl[k] = aga ? a->lo : 0; }
+                if (t > H) { d |= 1UL << k; dv[k] = v; dl[k] = lo; ds[k] = z >> k & 1 ? zs[k] : 0; if (t > dh) dh = t; }
+                else PUT(L, H, r, v, lo, z >> k & 1 ? zs[k] : 0);
+            } else if (!H || !(z >> k & 1) || zn[k] >= nl[w]) {   /* a fewer-lines fragment's h 0 colour wins the line */
+                PUT(L, H, r, a->val, aga ? a->lo : 0, a);
+                if (!H) { z |= 1UL << k; zv[k] = a->val; zl[k] = aga ? a->lo : 0; zn[k] = nl[w]; zs[k] = a; }
             }
             g |= 1UL << k;
             for (k = 0; k < nf; k++) if (KEY(k) && AT(k)->reg == r) i[k]++;
@@ -145,6 +148,24 @@ LONG pcpMerge(const struct PcpFrag *f, WORD nf, const UWORD *stock, const UWORD 
 #undef KEY
 #undef AT
     return o;
+}
+
+void pcpFill(struct PcpEnt *t, const struct PcpEnt *const *src, LONG tn, const UWORD *stock, const UWORD *slo, WORD aga)
+{
+    const struct PcpEnt *p;
+    WORD k;
+    for (; tn > 0; tn--, t++, src++) {
+        k = (t->reg - 0x180) >> 1;
+        if ((p = *src) != 0) { t->val = p->val; t->lo = aga ? p->lo : 0; }
+        else { t->val = stock[k]; t->lo = aga && slo ? slo[k] : 0; }
+    }
+}
+
+WORD pcpSame(const struct PcpEnt *a, const struct PcpEnt *b, LONG n)
+{
+    for (; n > 0; n--, a++, b++)
+        if (a->line != b->line || a->h != b->h || a->reg != b->reg || (a->lo == PCP_REST) != (b->lo == PCP_REST)) return 0;
+    return 1;
 }
 
 WORD pcpDiff(const struct PcpEnt *a, LONG an, const struct PcpEnt *b, LONG bn)
@@ -320,9 +341,18 @@ static WORD poke(struct UCopShare *s, const struct PcpEnt *t, LONG tn)
     return ok;
 }
 
-/* merge every slot, compare, then nothing, a poke, or a new list and one RethinkDisplay. Holds s->sem. */
-static WORD commit(struct UCopShare *s)
+static void dropSrc(struct UCopShare *s)
 {
+    if (s->src) FreeMem(s->src, s->tcap * sizeof(*s->src));
+    s->src = NULL;
+}
+
+/* merge every slot, compare, then nothing, a poke, or a new list and one RethinkDisplay. Holds s->sem.
+   fast: every slot's entries sit where the last merge saw them (pcpSet checked), so the table keeps its keys and
+   pcpFill takes the values from s->src: no merge (a 68000 merges a strip picture in seconds per call) */
+static WORD commit(struct UCopShare *s, WORD fast)
+{
+    const struct PcpEnt **src = NULL;
     struct PcpFrag f[PCP_SLOTS];
     UWORD stock[32], slo[32], bm;
     struct PcpEnt *t = NULL;
@@ -330,6 +360,7 @@ static WORD commit(struct UCopShare *s)
     LONG tn, max = 0;
     ULONG c, g[3];
     WORD k, nf = 0, d, aga, m0, m1, j;
+    if (!fast) dropSrc(s);   /* the slots moved: the sources point at old places until the merge sets them anew */
     if (!s->vp) return PCP_FAIL;   /* dropped: the screen is gone */
     if (!pcpOurs(s->vp->UCopIns, s->list)) return PCP_YIELD;   /* before the merge: a retry every look stays cheap */
     for (k = 0; k < PCP_SLOTS; k++)
@@ -344,9 +375,17 @@ static WORD commit(struct UCopShare *s)
         }
         if (c != stock[k]) slo[k] = PCP_LO | (UWORD)c;   /* not a 12-bit colour: a LOCT pair puts it back */
     }
-    if (max && !(t = AllocMem(max * sizeof(*t), MEMF_PUBLIC))) return PCP_NOMEM;
     aga = GfxBase->LibNode.lib_Version >= 39 && (GfxBase->ChipRevBits0 & GFXF_AA_ALICE);
-    tn = pcpMerge(f, nf, stock, slo, aga, t, max);   /* 2 * entries is always room */
+    if (fast) {
+        max = s->tcap; tn = s->tn;
+        if (!(t = AllocMem(max * sizeof(*t), MEMF_PUBLIC))) return PCP_NOMEM;
+        CopyMem(s->tab, t, tn * sizeof(*t));
+        pcpFill(t, s->src, tn, stock, slo, aga);
+    } else {
+        if (max && !(t = AllocMem(max * sizeof(*t), MEMF_PUBLIC))) return PCP_NOMEM;
+        if (max && !(src = AllocMem(max * sizeof(*src), MEMF_PUBLIC))) { FreeMem(t, max * sizeof(*t)); return PCP_NOMEM; }
+        tn = pcpMerge(f, nf, stock, slo, aga, t, max, src);   /* 2 * entries is always room */
+    }
     d = pcpDiff(s->tab, s->tn, t, tn);
     if (d != PCP_HEAVY && tn) {   /* a SPRES client came, went or moved: the LOCT pairs change, poke leaves them */
         pcpRange(s->slot, 0, &bm, &m0, &m1);
@@ -364,12 +403,18 @@ static WORD commit(struct UCopShare *s)
             else s->vp->UCopIns = u ? u : s->old;
             Permit();
         }
-        if (d >= PCP_FAIL) { freeList(u); if (t) FreeMem(t, max * sizeof(*t)); return d; }
+        if (d >= PCP_FAIL) {
+            freeList(u);
+            if (t) FreeMem(t, max * sizeof(*t));
+            if (src) FreeMem(src, max * sizeof(*src));
+            return d;
+        }
         RethinkDisplay();
         was = s->list; s->list = u; s->count++;
         freeList(was);
     }
-    if (d == PCP_SAME) { if (t) FreeMem(t, max * sizeof(*t)); return d; }
+    if (d == PCP_SAME && (fast || !t)) { if (t) FreeMem(t, max * sizeof(*t)); return d; }
+    if (!fast) s->src = src;   /* a merge, SAME too: its sources replace the old ones, its table the equal old one */
     if (s->tab) FreeMem(s->tab, s->tcap * sizeof(*t));
     s->tab = t; s->tn = tn; s->tcap = max;
     return d;
@@ -414,10 +459,11 @@ WORD pcpSet(WORD k, const struct PcpEnt *e, LONG n)
     struct PcpSlot *sl;
     struct PcpEnt *ne;
     LONG i;
-    WORD d;
+    WORD d, fast;
     if (!s || k < 0 || k >= PCP_SLOTS || !s->slot[k].owner || !pcpValid(e, n)) return PCP_FAIL;
     ObtainSemaphore(&s->sem);
     sl = &s->slot[k];
+    fast = s->src && n == sl->n && pcpSame(sl->e, e, n);   /* only colours change: the merge would keep every place */
     if (n > sl->cap) {
         if (!(ne = AllocMem(n * sizeof(*ne), MEMF_PUBLIC))) { ReleaseSemaphore(&s->sem); return PCP_NOMEM; }
         if (sl->e) FreeMem(sl->e, sl->cap * sizeof(*ne));
@@ -425,7 +471,7 @@ WORD pcpSet(WORD k, const struct PcpEnt *e, LONG n)
     }
     for (i = 0; i < n; i++) sl->e[i] = e[i];
     sl->n = n;
-    d = commit(s);
+    d = commit(s, fast);
     ReleaseSemaphore(&s->sem);
     return d;
 }
@@ -440,6 +486,7 @@ static void leave(WORD k, WORD dead)
     ObtainSemaphore(&s->sem);
     if (dead && s->vp) {   /* CloseScreen freed our list with the ViewPort's lists: forget both, free nothing twice */
         s->vp = NULL; s->list = NULL; s->old = NULL;
+        dropSrc(s);
         if (s->tab) FreeMem(s->tab, s->tcap * sizeof(*s->tab));
         s->tab = NULL; s->tn = s->tcap = 0;
     }
@@ -454,10 +501,11 @@ static void leave(WORD k, WORD dead)
         if (s->vp && s->list && s->vp->UCopIns == s->list) { s->vp->UCopIns = s->old; back = 1; }
     }
     Permit();
-    if (!last) { if (s->vp) commit(s); ReleaseSemaphore(&s->sem); return; }   /* the base comes back where this one was */
+    if (!last) { if (s->vp) commit(s, 0); ReleaseSemaphore(&s->sem); return; }   /* the base comes back where this one was */
     ReleaseSemaphore(&s->sem);   /* no slot left, so nobody waits on it */
     if (back) RethinkDisplay();
     freeList(s->list);
+    dropSrc(s);
     if (s->tab) FreeMem(s->tab, s->tcap * sizeof(*s->tab));
     FreeMem(s, sizeof(*s));
 }
