@@ -1,9 +1,10 @@
 /* piccopper.h -- the one writer of a ViewPort's UCopIns, shared through the "UCopShare" registry (plan 11.3, 11.8).
    Each program that wants copper colour (Super Type's picture follower and rainbow, later Happy Cursor) owns one
    fragment: a list of scanline entries. The merge of all fragments is the one user copper list on the ViewPort.
-   The registry layout below is frozen at PCP_VERSION 6: another program carries its own copy of this code. A
+   The registry layout below is frozen at PCP_VERSION 7: another program carries its own copy of this code. A
    registry of another version (version 1 had no h, no lo; version 2 no per-slot SPRES; version 3 no PCP_REST;
-   version 4 no src; version 5 no priority class) is left alone: pcpOpen refuses it. */
+   version 4 no src; version 5 no priority class; version 6 no PCP_HOLD, no overlay band, and freed a list another
+   program could still put back) is left alone: pcpOpen refuses it. */
 #ifndef PICCOPPER_H
 #define PICCOPPER_H
 
@@ -13,16 +14,24 @@
 #include <graphics/view.h>
 #endif
 
-#define PCP_VERSION 6
+#define PCP_VERSION 7
 #define PCP_SLOTS 4
 #define PCP_PORT "UCopShare"
 #define PCP_MARK 0x5543   /* MOVE to 0x1fe (no-op register) before the first entry: finds the list in the hardware one */
 #define PCP_LO 0x8000     /* in PcpEnt.lo: lo & 0xfff holds the low 4 bits per gun (AGA 24-bit) */
 #define PCP_REST 0x4000   /* PcpEnt.lo exactly this, h > 0: put back what the line has at h 0 (val ignored) */
+/* in PcpEnt.lo, alone or with PCP_LO | 12 bits (version 7): the colour stays on the lines after, with no base at h 0
+   of the next line, until this slot's next entry on the register (any entry, a PCP_REST too) ends the hold: that
+   entry, without PCP_HOLD, goes back to the base on the line after as before. A client ends every hold it starts.
+   For an overlay plane's pens: 2^d MOVEs per text row, not per scanline. While a higher class has the register,
+   the held colour comes back where the base would (after its span, and at its PCP_REST). An entry the line budget
+   cut (PCP_LINEMOVES) shows one line late. */
+#define PCP_HOLD 0x2000
+#define PCP_KEPT 0x4b50   /* MOVE to 0x1fe after PCP_MARK in a list pcpRetire blanked: whoever finds it on UCopIns frees it */
 #define PCP_SPRES 0x8000  /* in PcpSlot.spres: the client owns BPLCON3 SPRES (bits 7-6 of spres) on its lines */
 #define PCP_PICTURE "SuperType picture"   /* the picture follower's process name (pcpPicture) */
 #define PCP_MOVE 4        /* colour clocks one copper MOVE takes (8 low resolution pixels, 16 hires): a strip's width */
-#define PCP_LINEMOVES (0xe2 / PCP_MOVE)   /* a line's MOVE budget: over it, the merge drops PCP_CLS_BAND entries there */
+#define PCP_LINEMOVES (0xe2 / PCP_MOVE)   /* a line's MOVE budget: over it, the merge keeps only the line's highest class */
 /* priority classes (PcpFrag.cls, PcpSlot.cls, pcpClass), version 6 (owner 2026-12-06, agreed with vtcon): on a
    shared register the higher class wins, then the fewest lines */
 #define PCP_CLS_BAND 0      /* Patina bands, rainbows; any client that never calls pcpClass */
@@ -59,7 +68,9 @@ struct PcpEnt { WORD line; UWORD h; UWORD reg; UWORD val; UWORD lo; };
 struct PcpFrag { struct PcpEnt *e; LONG n; UWORD cls; };
 
 /* a registry slot: owner NULL = free; e (MEMF_PUBLIC, cap entries) is the registry's copy of the fragment */
-struct PcpSlot { struct Task *owner; struct PcpEnt *e; LONG n, cap; UWORD spres, cls; };
+/* by, bn, bd, bpl: the slot's overlay band (pcpBand), bn 0 none: lines by .. by + bn - 1, plane index bd, its
+   pointer bpl */
+struct PcpSlot { struct Task *owner; struct PcpEnt *e; LONG n, cap; UWORD spres, cls; WORD by; UWORD bn, bd; ULONG bpl; };
 
 /* one copper instruction: op 0 CWAIT (a line, v h), 1 CMOVE (a register, v value) */
 struct PcpCop { UWORD op, a, v; };
@@ -70,14 +81,14 @@ enum { PCP_SAME, PCP_LIGHT, PCP_HEAVY, PCP_FAIL, PCP_NOMEM, PCP_YIELD };   /* PC
 /* first free slot, -1 when all PCP_SLOTS are taken */
 WORD pcpGrab(const struct PcpSlot *s);
 /* 1 when e is sorted by (line, h, reg), no key twice, every reg a colour register, h <= 0xe2, lo 0 or PCP_LO | 12 bits
-   or PCP_REST with h > 0 */
+   (either with PCP_HOLD) or PCP_REST with h > 0 */
 WORD pcpValid(const struct PcpEnt *e, LONG n);
 /* merge nf fragments into out (room for max): per (line, h, reg) the fragment of the highest class wins, then the
    one with the fewest lines (equal: the lower index); an entry at h > 0 wins only against the fragment whose colour
    the register holds there (its h 0 winner, or a later h > 0 winner), so a picture's pen run beats a console row's
    line-wide colour and a band inside the picture's span loses; a PCP_REST is dropped while a higher fragment's h > 0
    entry holds the register, else gives back the h 0 winner's colour (the class below, stock when none). A line whose entries
-   (4 MOVEs each on AGA) pass PCP_LINEMOVES loses its PCP_CLS_BAND entries when another class has entries there. A
+   (4 MOVEs each on AGA) pass PCP_LINEMOVES loses every entry below the highest class there. A
    register an entry set and no entry sets at h 0 of the next line gets stock[(reg - 0x180) / 2]
    there, with lo slo[...] (NULL: 0; the AGA low nibbles of a stock colour that is not a 12-bit one). aga 0: every lo
    becomes 0 (never written). A winning PCP_REST entry gets the register's h 0 colour on its line (never PCP_REST in
@@ -117,6 +128,20 @@ WORD pcpDiff(const struct PcpEnt *a, LONG an, const struct PcpEnt *b, LONG bn);
 /* commit's test of the ViewPort's UCopIns before a store: 1 when it is the registry's list or NULL (another
    program removed its list: ours again), 0 for a foreign list (yield) */
 WORD pcpOurs(const void *ucop, const void *list);
+/* ins (struct CopIns, n of them) starts as build's lists do: PCP_MARK is the second instruction. Such a list on
+   UCopIns that is not the registry's own is a dead registry's (W233): replaced, never yielded to */
+WORD pcpMarked(const void *ins, LONG n);
+/* 1 when ins is a list pcpRetire blanked (PCP_MARK, then PCP_KEPT, 4 instructions) */
+WORD pcpKept(const void *ins, LONG n);
+/* the last-owner rule for a list the registry replaces or leaves (ins, *n its instructions; ucop the ViewPort's
+   UCopIns before the registry's own store): 1 the registry took it off the screen itself (pcpOurs), free it; 0
+   another program's list is up and that program may put ours back: ins is blanked to WAIT, PCP_MARK, PCP_KEPT, the
+   end (*n 4) and stays allocated; a registry that later finds it on UCopIns replaces and frees it */
+WORD pcpRetire(void *ins, WORD *n, const void *ucop, const void *list);
+/* the slot that owns the overlay band (bn > 0), -1 when none: at most one per ViewPort */
+WORD pcpBandOf(const struct PcpSlot *s);
+/* the band's BPLCON0: the screen's (base) with planes 0..d on (d 7: AGA's BPU3) */
+UWORD pcpBpl0(UWORD base, UWORD d);
 /* pcpOpen's test of a found registry (its version and ViewPort): a free slot, -1 when it is not ours to join */
 WORD pcpJoin(UWORD version, const void *svp, const void *vp, const struct PcpSlot *s);
 
@@ -137,6 +162,9 @@ struct UCopShare {
                                        room; NULL when the slots moved since the merge (pcpSet's fast path, pcpFill) */
     WORD m0, m1;                    /* the SPRES client's lines and bits (pcpRange with b 0) list was built with */
     UWORD bm;
+    WORD by;                        /* the overlay band list was built with (as PcpSlot's) */
+    UWORD bn, bd;
+    ULONG bpl;
     struct PcpSlot slot[PCP_SLOTS];
     char name[10];                  /* PCP_PORT, here so the port outlives the seglist of the program that made it */
 };
@@ -159,12 +187,18 @@ WORD pcpLost(void);
    entries. Happy Cursor drops its rainbow while it does (owner 2026-12-06: rainbow over a picture is post-1.0) */
 WORD pcpPicture(struct ViewPort *vp);
 /* the slot's colour leaves (the base comes back); the last client out puts back the old UCopIns and frees the
-   registry */
+   registry. Its list is freed only when the registry took it off the ViewPort itself; with another program's list
+   up it is blanked and kept (pcpRetire), so that program's put-back shows nothing and restores no freed memory */
 void pcpClose(WORD slot);
 /* the slot owns BPLCON3 SPRES on its own lines: spres 0 none, else PCP_SPRES | the bits (0x40 lores, 0x80 hires,
    0xc0 super hires sprite pixels). Written into every LOCT pair build emits there (AGA: entries with lo), the
    screen's back on the line after; poke never writes BPLCON3. Takes effect at the next pcpSet. */
 void pcpSpres(WORD slot, UWORD spres);
+/* the slot owns an overlay band on lines y0..y1 (version 7): there BPLCON0 gets planes 0..d (d 1..7: the plane after
+   the screen's own) and plane d's pointer (0xe0 + 4d, 0xe2 + 4d) is plane, written at h 0 of y0 before the fetch;
+   the screen's BPLCON0 comes back at y1 + 1. y0 > y1 gives the band back. 0: refused, another slot has the band
+   (one per ViewPort). Takes effect at the next pcpSet, when the merged table has an entry (the band's pens). */
+WORD pcpBand(WORD slot, WORD y0, WORD y1, UWORD d, ULONG plane);
 /* the slot's priority class (PCP_CLS_, default PCP_CLS_BAND); takes effect at the next pcpSet, which merges anew */
 void pcpClass(WORD slot, UWORD cls);
 /* as pcpClose once the screen is closed: the ViewPort and the list (freed by CloseScreen) are not touched. Every
