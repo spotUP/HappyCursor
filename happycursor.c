@@ -97,6 +97,7 @@ struct Rec {
     UBYTE typed;                     /* TYPING=STILL: ticks left on the ground after the last write */
     WORD param, hold;
     WORD x0, y0, x1, y1, winW, winH, pen;
+    LONG rgb;                        /* deep screen with COLOR: the cursor's 0xRRGGBB, drawn as it is; -1: pen's colour */
     WORD cy;                         /* top of the cursor's own cell: a hop lifts y0 above it */
     WORD sw, sh, sd;                 /* size of save, tmp and pix */
     struct BitMap *save, *tmp;       /* the pixels under our cursor, put back by erase(); tmp: one row for ReadPixelArray8 */
@@ -585,7 +586,7 @@ static int fill(struct Rec *r)
     r->live = 0;
     if (r->api && dep > 8 && CyberGfxBase) {
         struct ColorMap *cm = w->WScreen->ViewPort.ColorMap;
-        if (hcCodes(penRgb(cm, r->bg), penRgb(cm, r->fg), penRgb(cm, r->pen), r->code, r->from)) {
+        if (hcCodes(penRgb(cm, r->bg), penRgb(cm, r->fg), r->rgb >= 0 ? (ULONG)r->rgb : penRgb(cm, r->pen), r->code, r->from)) {
             r->live = 1;
             /* An app with its own cursor has none in the reported cell: the report is stale (the script polls,
                the app's cursor is already further on). Nothing is drawn until that cursor is there or the next
@@ -663,7 +664,7 @@ static int fill(struct Rec *r)
            is built in tmp (no layers there) and blitted in, so the window's clipping holds */
         struct ColorMap *cm = w->WScreen->ViewPort.ColorMap;
         WORD bg = r->bg, x, y;
-        ULONG cbg = penRgb(cm, bg), cfg_ = penRgb(cm, r->fg), cur = penRgb(cm, r->pen),
+        ULONG cbg = penRgb(cm, bg), cfg_ = penRgb(cm, r->fg), cur = r->rgb >= 0 ? (ULONG)r->rgb : penRgb(cm, r->pen),
               ctx = r->pen == bg ? cfg_ : cbg, v;
         InitRastPort(&trp); trp.BitMap = r->tmp;
         for (y = 0; y < ht; y++)
@@ -1176,7 +1177,10 @@ static WORD userPen(struct Screen *scr, WORD bg)
     WORD dep = scr->RastPort.BitMap->Depth, n = 1 << (dep > 8 ? 8 : dep);
     WORD rtg = !(GetBitMapAttr(scr->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD);
     if (cfg.color >= 0 && (!rtg || cfg.rgb < 0)) return cfg.color & (n - 1);
-    if (cfg.rgb >= 0) {
+    /* deeper than 8 bits fill() writes RGB, so draw() hands it COLOR itself (Rec.rgb): no pen to take. A true-colour
+       uaegfx Workbench's ColorMap has no free pen and none near most colours, so the pen route always fell back to
+       the stock cursor (rig 41 RTG, row 916, 2026-12-07) */
+    if (cfg.rgb >= 0 && GetBitMapAttr(scr->RastPort.BitMap, BMA_DEPTH) <= 8) {
         if (obScr != scr || obRgb != cfg.rgb) {
             /* default (IMAGE) precision: a free pen is taken and set exactly before a far shared one. Whatever comes
                back is judged by colNear, not by the ROM's tolerance (PRECISION_GUI + FailIfBad gave lime for orange
@@ -1404,6 +1408,7 @@ static void draw(struct Rec *r, int active)
 {
     struct Window *w;
     WORD x, y, wd = cfg.width, pen, x0, y0, x1, y1, lift = 0, sq = 0, rb = 0, lx0, ly0, lx1, ly1;
+    LONG rgb = -1;
     if (!r->api) {   /* a console: its cell from the ConUnit now; an API record holds the cell last reported */
         struct ConUnit *cu = (struct ConUnit *)r->unit;
         /* cu_XCP/cu_YCP give the stock cursor's cell on the ROM console (rigtest 'block matches stock cursor').
@@ -1441,7 +1446,10 @@ static void draw(struct Rec *r, int active)
             else if (noCop) rbStale = 1;
             else { rbH = h; rbPad = pad; rbOff = off; rbCopper(by0, by1); }
         }
-    } else pen = userPen(w->WScreen, r->bg);
+    } else {
+        pen = userPen(w->WScreen, r->bg);
+        if (cfg.rgb >= 0 && GetBitMapAttr(w->WScreen->RastPort.BitMap, BMA_DEPTH) > 8) rgb = cfg.rgb;
+    }
     if (sq) {   /* landing: flatter and wider */
         if (y1 - y0 >= 3) y0 += (y1 - y0 + 1) >> 2;
         x0--; x1++;
@@ -1455,7 +1463,7 @@ static void draw(struct Rec *r, int active)
        cursor keeps its mask, or that cursor would show */
     if (r->off && !r->live) x1 = x0 - 1;   /* a pen cell's blink off phase: the mask alone (fill) */
     if ((x0 > x1 || y0 > y1) && !(r->api && r->own)) { erase(r); return; }
-    if (r->drawn && r->live && r->cy == y && r->pen == pen && r->rb == rb) {
+    if (r->drawn && r->live && r->cy == y && r->pen == pen && r->rgb == rgb && r->rb == rb) {
         /* a live cell in the same cell and colours: every frame is drawn in place, whatever the mode moved (a hop,
            a squash), and checked: where the app drew (its own cursor, text, a scroll) the cursor is put back, and
            what a scroll carried off is taken away. A still frame sweeps the window's rows and columns only when the
@@ -1470,7 +1478,7 @@ static void draw(struct Rec *r, int active)
         if (r->appCur && !liveComp) { liveErase(r); r->drawn = 0; r->away = 1; r->ax = r->gx; r->ay = r->gy; }
         return;
     }
-    if (r->drawn && r->x0 == x0 && r->y0 == y0 && r->x1 == x1 && r->y1 == y1 && r->pen == pen && r->rb == rb) return;
+    if (r->drawn && r->x0 == x0 && r->y0 == y0 && r->x1 == x1 && r->y1 == y1 && r->pen == pen && r->rgb == rgb && r->rb == rb) return;
     if (r->away) {
         if (r->ax == r->gx && r->ay == r->gy && !liveRect(r, x, y, x + r->gw - 1, y + r->gh - 1, 2, 0)) return;
         r->away = 0;
@@ -1486,7 +1494,7 @@ static void draw(struct Rec *r, int active)
         return;
     }
     erase(r);
-    r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1; r->pen = pen; r->rb = rb; r->cy = y;
+    r->x0 = x0; r->y0 = y0; r->x1 = x1; r->y1 = y1; r->pen = pen; r->rgb = rgb; r->rb = rb; r->cy = y;
     r->winW = w->Width; r->winH = w->Height;
     if (r->owner == &sgOwner) sgClean(r);
     r->drawn = (UBYTE)fill(r);
