@@ -6,3 +6,12 @@ rigtest-*.txt
 test/rbwait_test
 test/hcmsg_test
 test/rbstep_test
+
+thoughts/spot/
+thoughts/searchable/
+test/prefs_test
+HappyCursorPrefs
+test/hk2_test
+test/colnear_test
+rigtest-*.bmp
+test/pcptest

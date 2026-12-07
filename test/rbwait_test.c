@@ -7,7 +7,11 @@
 
 int main(void)
 {
-    int bad = 0, diw, left, hs, w, lead = 11;
+    int bad = 0, diw, left, hs, w, lead = LEAD;
+    /* measured on the rig (prefs swatches, PAL hires laced, diw 129): the colour began on these lores pixels */
+    static const int seen[][2] = { { 96, 67 }, { 110, 95 }, { 124, 123 } };
+    for (w = 0; w < 3; w++)
+        if (2 * seen[w][0] + LEAD - 129 != seen[w][1]) { printf("FAIL LEAD %d: wait %d colours from %d, measured %d\n", LEAD, seen[w][0], 2 * seen[w][0] + LEAD - 129, seen[w][1]); bad++; }
     for (hs = 0; hs <= 2; hs++)
         for (diw = 0x71; diw <= 0x91; diw++)
             for (left = 0; left < (320 << hs); left++)
