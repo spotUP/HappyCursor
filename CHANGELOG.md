@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.4 - 2026-12-12
+
+- `RAINBOW` shares the screen's copper list with Super Type and UP-Term. Before, only one program at a time could colour a screen. All of them must use the same version of the shared list (7); with another version running, the rainbow stays off instead of disturbing the other program.
+- The rainbow pauses while Super Type shows a picture on the same screen, so the picture keeps its colours.
+- `COLOR=#RRGGBB` is drawn in exactly that colour on RTG screens deeper than 8 bits, without a palette pen. Not yet checked on a real RTG screen.
+- HappyCursorPrefs: the colour swatches go through the same shared copper list.
+- API: `HC_HIDE` can name its cell, so a program with several panes no longer hides the cursor of another pane.
+- The background process runs at priority 0 (was 1).
+
 ## v1.3 - 2026-12-05
 
 - Smaller: the HappyCursor file is 44832 bytes (was 47644) and the running copy uses about 9.6 KB less memory on planar screens (about 3.4 KB less on RTG). The 6 KB tile buffer used on RTG screens is now allocated only when cybergraphics.library opens; if that allocation fails, HappyCursor runs as on a planar screen.

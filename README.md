@@ -91,7 +91,7 @@ Every cursor mode (blink, `JUMP`, `STYLE=LINE` and `UNDERLINE`, `RAINBOW`) works
 ## Planar and RTG screens
 
 - Planar screens (OCS, ECS, AGA): `PEN` is used first; with only `COLOR=#RRGGBB` a close pen comes from `ObtainBestPen`; with none close (a full palette) the pen nearest that colour among those that stand out from the background is used (the stock cursor pen if none does), and one warning names the screen and the pen.
-- RTG screens: `COLOR=#RRGGBB` is used first, through `ObtainBestPen`; with only `PEN` that pen is used.
+- RTG screens: `COLOR=#RRGGBB` is used first. Deeper than 8 bits it is drawn in exactly that colour, without a pen; at 8 bits it goes through `ObtainBestPen`. With only `PEN` that pen is used.
 - With neither, the cursor is the inverse of the background pen, like the stock cursor.
 - RAINBOW works on native chipset screens only. On RTG the cursor stays plain and one message goes to the shell.
 - RTG screens deeper than 8 bits need cybergraphics.library for readable text under the cursor. Without it the cursor is a solid block that hides the character.

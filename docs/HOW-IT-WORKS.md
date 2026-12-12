@@ -36,7 +36,7 @@ A hop lifts the cursor up on an arc with a small squash on landing. The part lif
 ### Planar and RTG screens
 
 - Planar screens: the pixels are read and written through graphics.library as pens. The cursor pen is `PEN` if given; otherwise `COLOR=#RRGGBB` through `ObtainBestPen`; otherwise the inverse of the background pen. No palette register is changed for a plain colour. The shared pen from `ObtainBestPen` is released when the window closes and on `QUIT`.
-- RTG screens (deeper than 8 bits): `COLOR=#RRGGBB` is used first, through `ObtainBestPen`; with only `PEN`, that pen. Pixels are read and written through cybergraphics.library, which is opened if installed (version 40). Without it the cursor is a solid block that hides the character under it.
+- RTG screens (deeper than 8 bits): `COLOR=#RRGGBB` is used first and drawn as RGB, without a pen; with only `PEN`, that pen. Pixels are read and written through cybergraphics.library, which is opened if installed (version 40). Without it the cursor is a solid block that hides the character under it.
 
 ## The copper rainbow
 

@@ -75,7 +75,7 @@ The rainbow sets the cursor colour itself, so asking for a colour turns it off:
 Which colour is used depends on the screen:
 
 - Planar screen: `PEN` first; with only `COLOR=#RRGGBB`, the nearest pen through `ObtainBestPen`.
-- RTG screen: `COLOR=#RRGGBB` first, through `ObtainBestPen`; with only `PEN`, that pen.
+- RTG screen: `COLOR=#RRGGBB` first, drawn in exactly that colour when the screen is deeper than 8 bits, otherwise through `ObtainBestPen`; with only `PEN`, that pen.
 - Neither given: the inverse of the background pen, like the stock cursor.
 
 ### Return codes and messages
