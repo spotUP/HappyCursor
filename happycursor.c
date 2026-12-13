@@ -156,7 +156,8 @@ static struct Screen *rbScr;
 static WORD rbOff, rbK;   /* bars offset in lines; BARS_SCROLL ping-pong phase 0..127 */
 static WORD rbPen = -1, rbShift, rbCount, rbY0 = -1, rbY1, rbBc3, rbH, rbPad;   /* rbH: wait column, rbPad: extra moves for a wide cursor */
 static UBYTE rbExcl;                /* rbPen is ours alone (ObtainPen); else it is the screen's own pen */
-#include "rbline.h"
+#define WHEEL 192
+static short rbLinePos(short shift, short k, short n);
 static ULONG hue(WORD p);
 static UBYTE rbRtg;                 /* rbScr is RTG, deeper than 8 bits: no copper, fill() paints each row its colour */
 /* the screen rbAcquire last refused (RTG, no free pen): its cells are drawn plain, and that is no move out of the
@@ -277,6 +278,8 @@ LONG entry(void)
 
 /* code-carrying headers come after entry(): vbcc emits functions in source order and entry() must start the hunk
    (7bb5944 had rbWaitH at offset 0, so every CLI run returned garbage and nothing started) */
+#undef WHEEL
+#include "rbline.h"
 #include "rbwait.h"
 #include "rbstep.h"
 #include "hcmsg.h"
