@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `RAINBOW` works on RTG screens deeper than 8 bits with cybergraphics.library: the cursor's cell is painted row by row in the chipset rainbow's colours and repainted on every scroll step. 8-bit RTG stays plain. Not yet checked on a real RTG screen.
+
 ## v1.4 - 2026-12-12
 
 - `RAINBOW` shares the screen's copper list with Super Type and UP-Term. Before, only one program at a time could colour a screen. All of them must use the same version of the shared list (7); with another version running, the rainbow stays off instead of disturbing the other program.

@@ -18,7 +18,7 @@ It works in every console.device window (AmigaShell, CON: and RAW:) and keeps th
 
 - Kickstart 3.1 or newer (tested on 3.1 and later).
 - Any 68000 or better: the binary is built for the plain 68000.
-- No third-party libraries. On RTG screens deeper than 8 bits it uses cybergraphics.library when it is installed (Picasso96 and CyberGraphX both provide it).
+- No third-party libraries. On RTG screens deeper than 8 bits it uses cybergraphics.library when it is installed (Picasso96 and CyberGraphX both provide it), for readable text under the cursor and for `RAINBOW`.
 - The stock ROM console.device. UP-Term's own console.device is refused.
 
 ## Install
@@ -82,7 +82,7 @@ All times are in milliseconds, rounded down to 20 ms steps (minimum 20). Full de
 
 Every cursor mode (blink, `JUMP`, `STYLE=LINE` and `UNDERLINE`, `RAINBOW`) works in all of these. Limits:
 
-- `RAINBOW` only on chipset screens (OCS, ECS, AGA); on RTG the cursor stays plain.
+- `RAINBOW` on chipset screens (OCS, ECS, AGA) and on RTG screens deeper than 8 bits with cybergraphics.library; on 8-bit RTG the cursor stays plain. Program cells reported through the port (CygnusEd script) on RTG stay plain too.
 - A hop in a short string gadget box disappears at the top of the hop: the hop stays inside the box, so the part above it is clipped.
 - CygnusEd on chipset (planar) screens can leave a ghost: CygnusEd draws its own cursor under ours and on planar screens it is not kept covered.
 
@@ -93,7 +93,7 @@ Every cursor mode (blink, `JUMP`, `STYLE=LINE` and `UNDERLINE`, `RAINBOW`) works
 - Planar screens (OCS, ECS, AGA): `PEN` is used first; with only `COLOR=#RRGGBB` a close pen comes from `ObtainBestPen`; with none close (a full palette) the pen nearest that colour among those that stand out from the background is used (the stock cursor pen if none does), and one warning names the screen and the pen.
 - RTG screens: `COLOR=#RRGGBB` is used first. Deeper than 8 bits it is drawn in exactly that colour, without a pen; at 8 bits it goes through `ObtainBestPen`. With only `PEN` that pen is used.
 - With neither, the cursor is the inverse of the background pen, like the stock cursor.
-- RAINBOW works on native chipset screens only. On RTG the cursor stays plain and one message goes to the shell.
+- RAINBOW on chipset screens recolours the cursor's pen with the copper. RTG has no copper: on screens deeper than 8 bits with cybergraphics.library the cursor's cell is painted row by row in the same colours, and repainted on every scroll step. On 8-bit RTG (or without cybergraphics.library) the cursor stays plain and one message goes to the shell.
 - RTG screens deeper than 8 bits need cybergraphics.library for readable text under the cursor. Without it the cursor is a solid block that hides the character.
 
 Happy Cursor never changes a palette register for a plain colour; pens from `ObtainBestPen` are shared and released when the window closes and on `QUIT`.

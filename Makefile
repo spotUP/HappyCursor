@@ -25,6 +25,7 @@ test:
 	cc -O2 -Wall -o test/prefs_test test/prefs_test.c && ./test/prefs_test
 	cc -O2 -Wall -o test/hk2_test test/hk2_test.c && ./test/hk2_test
 	cc -O2 -Wall -o test/pcptest test/pcptest.c && ./test/pcptest
+	cc -O2 -Wall -o test/rbline_test test/rbline_test.c && ./test/rbline_test
 
 # MUI prefs editor (bebbo gcc + libnix, up-mcc classes opened by name at run time; only the header is needed here)
 UPMCC ?= $(HOME)/Code/MusicPlayer/third_party/up-mcc

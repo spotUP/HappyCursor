@@ -156,6 +156,9 @@ static struct Screen *rbScr;
 static WORD rbOff, rbK;   /* bars offset in lines; BARS_SCROLL ping-pong phase 0..127 */
 static WORD rbPen = -1, rbShift, rbCount, rbY0 = -1, rbY1, rbBc3, rbH, rbPad;   /* rbH: wait column, rbPad: extra moves for a wide cursor */
 static UBYTE rbExcl;                /* rbPen is ours alone (ObtainPen); else it is the screen's own pen */
+#include "rbline.h"
+static ULONG hue(WORD p);
+static UBYTE rbRtg;                 /* rbScr is RTG, deeper than 8 bits: no copper, fill() paints each row its colour */
 /* the screen rbAcquire last refused (RTG, no free pen): its cells are drawn plain, and that is no move out of the
    rainbow. Before, the main loop erased such a cell every frame and the patches never drew it, so CygnusEd's own
    cursor showed after a typed character with EDITORS=ON RAINBOW on RTG (SW-9b-2a, rig 32, 2026-12-04) */
@@ -666,12 +669,16 @@ static int fill(struct Rec *r)
         WORD bg = r->bg, x, y;
         ULONG cbg = penRgb(cm, bg), cfg_ = penRgb(cm, r->fg), cur = r->rgb >= 0 ? (ULONG)r->rgb : penRgb(cm, r->pen),
               ctx = r->pen == bg ? cfg_ : cbg, v;
+        /* RTG rainbow: each row in its line's wheel colour, the band's lines counted in screen rows as rbCopper's */
+        WORD k0 = w->TopEdge + r->y0 - rbY0, n = rbY1 - rbY0 + 1;
         InitRastPort(&trp); trp.BitMap = r->tmp;
-        for (y = 0; y < ht; y++)
+        for (y = 0; y < ht; y++) {
+            if (r->rb && rbRtg && n > 0) cur = hue(rbLinePos(rbShift, (WORD)(rbOff + (k0 + y > 0 ? k0 + y : 0)), n));
             for (x = 0; x < wd; x++) {
                 v = cgxRead(CyberGfxBase, &srp, (UWORD)x, (UWORD)y) & 0xffffff;
                 cgxWrite(CyberGfxBase, &trp, (UWORD)x, (UWORD)y, y < solid || dist(v, cbg) <= dist(v, cfg_) ? cur : ctx);
             }
+        }
         ClipBlit(&trp, 0, 0, &rp, r->x0, r->y0, wd, ht, 0xc0);
     } else {   /* shortcut: deep screen without cybergraphics.library: a solid cell that hides the text */
         SetAPen(&rp, r->pen);
@@ -783,7 +790,7 @@ static void rbRemove(void)
         FreeMem(old, sizeof(*old));
     }
     if (rbExcl) ReleasePen(rbScr->ViewPort.ColorMap, rbPen);
-    rbScr = NULL; rbList = NULL; rbSlot = -1; rbPen = -1; rbY0 = -1; rbExcl = 0;
+    rbScr = NULL; rbList = NULL; rbSlot = -1; rbPen = -1; rbY0 = -1; rbExcl = 0; rbRtg = 0;
 }
 
 /* An app's own complement cursor moves ours in the same call. CygnusEd 4.20 toggles its cursor with a COMPLEMENT
@@ -1207,8 +1214,7 @@ static WORD userPen(struct Screen *scr, WORD bg)
     return (n - 1) ^ bg;
 }
 
-/* the colour wheel: 192 positions (6 ramps of 32), 0xRRGGBB, 8 bits per gun */
-#define WHEEL 192
+/* the colour wheel: WHEEL positions (rbline.h), 0xRRGGBB, 8 bits per gun */
 static ULONG rbTab[GRADLEN];   /* GRADIENT: the rainbow as built from the stops */
 static WORD rbGrad;            /* rbTab is in use */
 static ULONG hue(WORD p)
@@ -1230,7 +1236,10 @@ static ULONG hue(WORD p)
 
 #include "copgeo.h"
 
-/* a rainbow pen on this native screen, or -1 (RTG, deeper than 5 planes with no free pen).
+/* a rainbow pen on this native screen, or -1 (RTG of 8 bits or without cybergraphics.library, deeper than 5
+   planes with no free pen). An RTG screen deeper than 8 bits with cybergraphics.library takes the plain cursor
+   pen (userPen) and rbRtg: there is no copper, fill() paints the cursor's rows in the wheel's colours.
+   8-bit RTG stays plain: ObtainBestPen bands would hold up to a band's height of shared pens for a coarse look.
    A free pen is taken for us alone. With none free (a stock 4-colour Workbench has none) the cursor keeps the
    pen a full complement of the cell background gives, and the copper list puts that pen's colour back below
    the cursor's columns on the same line (rbCopper), so the backdrop in that pen keeps its colour */
@@ -1238,9 +1247,14 @@ static WORD rbAcquire(struct Screen *scr, WORD bg)
 {
     WORD p, n = 1 << scr->RastPort.BitMap->Depth;
     if (rbScr == scr && rbExcl) return rbPen;
+    if (rbScr == scr && rbRtg) return userPen(scr, bg);
     if (rbScr != scr) {
         rbRemove();
-        if (!(GetBitMapAttr(scr->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD)) { rbNo = scr; return -1; }   /* RTG */
+        if (!(GetBitMapAttr(scr->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD)) {   /* RTG */
+            if (GetBitMapAttr(scr->RastPort.BitMap, BMA_DEPTH) <= 8 || !CyberGfxBase) { rbNo = scr; return -1; }
+            rbNo = NULL; rbScr = scr; rbRtg = 1;
+            return userPen(scr, bg);
+        }
         /* pens 1-31: plain COLORxx registers, no AGA bank switch. From 31 down the first pen taken was
            beyond a 16-colour screen and no rainbow ever showed (rig 16, 2026-11-26) */
         for (p = (n > 32 ? 32 : n) - 1; p >= 1; p--)
@@ -1435,7 +1449,8 @@ static void draw(struct Rec *r, int active)
         by0 += w->TopEdge; by1 += w->TopEdge;
         if (by0 < 0) by0 = 0;
         rb = 1;
-        if (by0 <= by1 && (by0 != rbY0 || by1 != rbY1 || h != rbH || pad != rbPad || off != rbOff)) {
+        if (rbRtg) { rbY0 = by0; rbY1 = by1; rbOff = off; }   /* no copper: fill() paints the rows in this band */
+        else if (by0 <= by1 && (by0 != rbY0 || by1 != rbY1 || h != rbH || pad != rbPad || off != rbOff)) {
             /* A list that exists is never remade here: the cell's values are kept and the main loop remakes it
                at the end of its tick, with sem free (rbOpen). Remade here, under sem, the display's remake slept
                a frame on every move, an app's next cursor fill found sem taken and ours was gone for 2 frames
@@ -1478,7 +1493,9 @@ static void draw(struct Rec *r, int active)
         if (r->appCur && !liveComp) { liveErase(r); r->drawn = 0; r->away = 1; r->ax = r->gx; r->ay = r->gy; }
         return;
     }
-    if (r->drawn && r->x0 == x0 && r->y0 == y0 && r->x1 == x1 && r->y1 == y1 && r->pen == pen && r->rgb == rgb && r->rb == rb) return;
+    /* RTG rainbow: a scroll step (rbStale) repaints the cell, the colours are in its pixels */
+    if (r->drawn && r->x0 == x0 && r->y0 == y0 && r->x1 == x1 && r->y1 == y1 && r->pen == pen && r->rgb == rgb && r->rb == rb
+        && !(rb && rbRtg && rbStale)) return;
     if (r->away) {
         if (r->ax == r->gx && r->ay == r->gy && !liveRect(r, x, y, x + r->gw - 1, y + r->gh - 1, 2, 0)) return;
         r->away = 0;
@@ -1627,7 +1644,7 @@ static void apiPrune(void)
             if (alive(NULL, rbScr)) rbRemove();
             else {   /* CloseScreen freed them; pcpDrop frees the slot without touching the ViewPort or list */
                 if (rbSlot >= 0) pcpDrop(rbSlot);
-                rbScr = NULL; rbList = NULL; rbSlot = -1; rbPen = -1; rbY0 = -1; rbExcl = 0;
+                rbScr = NULL; rbList = NULL; rbSlot = -1; rbPen = -1; rbY0 = -1; rbExcl = 0; rbRtg = 0;
             }
         }
         if (obScr && !alive(NULL, obScr)) { obScr = NULL; obPen = -1; }
@@ -2009,8 +2026,9 @@ static void run(void)
            is post-1.0): our entries leave the share, the cursor draws plain; it comes back when the picture ends */
         rbPic = cfg.rainbow && act && pcpPicture(&act->WScreen->ViewPort) ? act->WScreen : NULL;
         if (!cfg.rainbow || (rbPic && rbScr == rbPic)) rbRemove();
-        else if (RBHAVE && (n = rbSteps(&rbAcc, &rbCount, d, cfg.hop, cfg.speed))) {   /* scroll the rainbow, at HOP's pace */
+        else if ((RBHAVE || rbRtg) && (n = rbSteps(&rbAcc, &rbCount, d, cfg.hop, cfg.speed))) {   /* scroll the rainbow, at HOP's pace */
             step = 1;
+            if (rbRtg) rbStale = 1;   /* no list to remake: the cursors below repaint their cells */
             if (cfg.bars == BARS_JUMP) { for (rbShift += n << 2; rbShift >= WHEEL; rbShift -= WHEEL) ; }   /* a full turn in 48 steps */
             else {   /* ping-pong over the band's height, cosine eased, 128 steps up and down */
                 static const UBYTE ease[65] = { 0, 0, 1, 1, 2, 4, 6, 7, 10, 12, 15, 18, 22, 25, 29, 33, 37, 42, 47, 52,
@@ -2044,7 +2062,7 @@ static void run(void)
                 if (fbWarn && !r->api) { fbWarn = 0; if (!cfg.quiet) colorWarn(r); }
                 if (cfg.rainbow && active && !r->rb && rbPic != rw->WScreen && !warned && !r->api && !cfg.quiet) {
                     warned = 1;   /* RTG or no free pen: plain blink; tell the shell once */
-                    conWrite(r, "HappyCursor: RAINBOW needs a native chipset screen, plain blink\n", -1);
+                    conWrite(r, "HappyCursor: RAINBOW needs a chipset screen or RTG deeper than 8 bits, plain blink\n", -1);
                 }
             } else if (!want && r->drawn) erase(r);
             r->typed = r->typed > d ? r->typed - d : 0;
